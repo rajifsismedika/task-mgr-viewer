@@ -67,3 +67,49 @@ If you are an AI assistant opening this repository to make modifications:
 
 3. **Scripts (`package.json`)**
    - Use `bun run dev` to start both the Vite frontend (`:5176`) and the proxy (`:3001`) simultaneously via `npm-run-all`.
+
+## AI Task Builder (tempel teks panjang → task)
+
+Fitur untuk mengubah satu teks panjang (meeting note, spek, chat, thread tiket)
+menjadi draft task, direview dulu, baru dibuat di TaskManager.
+
+**Alurnya**
+
+1. Tab **⚙ AI** (halaman baru `src/AiSettingsPage.vue`): isi *Base URL*
+   (OpenAI-compatible, diakhiri `/v1`), *API Key*, *Model* → **Simpan**.
+   Config disimpan per user di localStorage, kunci
+   `task_ai_config_<username>`.
+2. Tab **Tasks** → tombol **✨ AI Tasks** (khusus rajif, sejajar ＋ New Task) →
+   tempel teks → **Generate**.
+3. Frontend mengirim `{ text, config, products }` ke **`POST /api/ai-tasks`**
+   di proxy; proxy-lah yang memanggil `POST <baseUrl>/chat/completions`
+   (key tidak pernah masuk bundle dan tidak pernah sampai ke TaskMgr).
+4. Hasilnya muncul sebagai daftar draft: boleh dicentang, diedit judul /
+   deskripsi / priority / severity / type, plus picker Product & Module yang
+   sama dengan form New Task.
+5. **Approve & Create** → tiap baris yang dicentang di-`POST /api/v1/tasks`
+   memakai token actor (👤 bar). Gagal per baris ditampilkan verbatim dan
+   tidak membatalkan baris lain; setelah selesai, daftar task ikut direfresh.
+
+**Batasan yang dijaga server-side (`proxy.js`)**
+
+- Priority di-clamp ke `URGENT/HIGH/NORMAL/LOW` (memang tidak ada MEDIUM);
+  severity/type yang tidak dikenal dibuang; `productCode` hanya diterima kalau
+  ada di daftar product yang dikirim klien.
+- Respons model diparsing longgar (code fence/prosa di sekitar JSON ditangani),
+  maksimal 15 task, teks 20–60.000 karakter, timeout 120 detik.
+- `GET /models` dipakai untuk tombol *Test koneksi*; kalau endpoint itu tidak
+  ada, proxy jatuh ke chat kecil 1 token.
+- Route `/api/ai-*` harus tetap berada **di atas** middleware proxy catch-all.
+
+**Verifikasi**
+
+```bash
+bun run build                                  # compile Vue (wajib)
+bun test                                       # test harness yang sudah ada
+bun ~/.hermes/cache/scratch/test_ai_proxy.mjs  # uji /api/ai-tasks + /api/ai-test dengan stub model (15 assert)
+```
+
+Catatan: jalur create-as-actor sengaja tidak diuji otomatis ke TaskMgr
+produksi. Kalau proxy dijalankan di VPS, isi Base URL yang bisa diakses dari
+VPS itu, bukan dari browser.
