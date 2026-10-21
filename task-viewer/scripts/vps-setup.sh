@@ -56,7 +56,14 @@ chmod +x $RDIR/backup-db.sh
 ( crontab -l 2>/dev/null | grep -v backup-db.sh ; echo "17 2 * * * $RDIR/backup-db.sh >> /tmp/tv-backup.log 2>&1" ) | crontab -
 
 # 4) hentikan proses nohup lama (pola anchored — jangan bunuh shell sendiri)
+#    DAN instance PM2 lama (kalau ada) — PM2 memegang port via SO_REUSEPORT
+#    dan menyajikan kode stale tanpa terdeteksi pkill biasa.
 pkill -f "^$BUN proxy.js" 2>/dev/null || true
+PM2=/home/ubuntu/.npm-global/bin/pm2
+if [[ -x $PM2 ]] || command -v pm2 >/dev/null 2>&1; then
+  "${PM2:-pm2}" delete task-viewer 2>/dev/null || true
+  "${PM2:-pm2}" save --force 2>/dev/null || true
+fi
 sleep 1
 
 # 5) rapikan sisa layout lama (biar tak membingungkan; data/ + .env tetap)
