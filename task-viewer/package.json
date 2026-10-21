@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev:frontend": "vite --port 5176",
-    "dev:proxy": "bun proxy.js",
+    "dev:proxy": "bun server/index.js",
     "dev": "run-p dev:frontend dev:proxy",
     "build": "vite build",
     "preview": "vite preview"

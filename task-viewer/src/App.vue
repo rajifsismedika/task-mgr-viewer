@@ -87,11 +87,6 @@ const planTask = async (task, isAdhoc) => {
 const forgetPlanEntry = taskID => { delete activePlanEntries.value[taskID] }
 const updatePlanEntry = p => { activePlanEntries.value[p.taskID] = { ...p } }
 
-const loginData = ref({
-  username: 'rajif',
-  password: 'vA9Wf6qw8Srq'
-})
-
 const taskToken = ref(localStorage.getItem('task_token') || '')
 const fetchStatus = ref('')
 const hideDone = ref(false)
@@ -113,13 +108,12 @@ const loginAndFetch = async () => {
   fetchStatus.value = 'Logging in...'
 
   try {
-    const loginRes = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(loginData.value)
-    })
+    // The service token is minted server-side from env-held credentials;
+    // the browser never holds the rajif password. (Fase 2: reads move
+    // behind the user session entirely.)
+    const loginRes = await fetch('/api/service-token')
 
-    if (!loginRes.ok) throw new Error('Login failed')
+    if (!loginRes.ok) throw new Error('Service login failed')
     const data = await loginRes.json()
     taskToken.value = data.accessToken
     localStorage.setItem('task_token', taskToken.value)
