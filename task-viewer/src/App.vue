@@ -541,9 +541,15 @@ const setFilterSearch = (name, value) => {
   filterSearch.value[name] = value
   if (value) activeFilterChip.value = name // keep dropdown open while typing
 }
-const filteredProducts = computed(() =>
-  availableProducts.value.filter(p => p.toLowerCase().includes(filterSearch.value.product.toLowerCase()))
-)
+const filteredProducts = computed(() => {
+  const q = filterSearch.value.product.toLowerCase()
+  const selected = selectedProducts.value
+  const base = availableProducts.value.filter(p => p.toLowerCase().includes(q))
+  // selected di atas, sisa di bawah, keduanya diurutkan abjad
+  const sel = base.filter(p => selected.includes(p)).sort()
+  const unsel = base.filter(p => !selected.includes(p)).sort()
+  return [...sel, ...unsel]
+})
 const filteredAssignees = computed(() => {
   const q = filterSearch.value.assignee.toLowerCase()
   return availableAssignees.value.filter(a => a.name.toLowerCase().includes(q) || a.uid.toLowerCase().includes(q))
@@ -1043,7 +1049,7 @@ const quickAction = async (task, action) => {
 const createOpen = ref(false)
 const createBusy = ref(false)
 const createMsg = ref('')
-const createForm = ref({ title: '', description: '', productCode: '', moduleCode: '', typeCode: 'TASK', severityCode: '', priorityCode: 'NORMAL', parentTaskID: '' })
+const createForm = ref({ title: '', description: '', productCode: '', moduleCode: '', typeCode: 'IMPROVEMENT', severityCode: '', priorityCode: 'NORMAL', parentTaskID: '' })
 const masterModules = ref([])
 const loadModules = async () => {
   try {
@@ -1056,6 +1062,15 @@ const loadModules = async () => {
   } catch { /* ignore */ }
 }
 const createModules = computed(() => masterModules.value.filter(m => m.productCode === createForm.value.productCode))
+// MasterProduct di TaskMgr TIDAK punya field defaultModuleCode (cek
+// task-manager-openapi.yaml) — jatuh ke module aktif pertama milik product.
+// Dipakai form create, picker AI, dan resolusi per-baris saat Approve
+// (usulan import JSON tidak membawa moduleCode).
+const resolveModuleForProduct = (code) => {
+  if (!code) return ''
+  const p = products.value.find(x => (x.code || x.productCode) === code)
+  return p?.defaultModuleCode || (masterModules.value.find(m => m.productCode === code)?.code || '')
+}
 // Searchable pickers for the create form: type to filter, click to choose.
 // The chosen code is stored; the query line is display-only.
 const createPick = ref({ product: '', module: '' })
@@ -1084,7 +1099,7 @@ const openCreate = () => {
   createForm.value = {
     title: '', description: '',
     productCode: selectedProducts.value.length === 1 ? selectedProducts.value[0] : '',
-    moduleCode: '', typeCode: 'TASK', severityCode: '', priorityCode: 'NORMAL', parentTaskID: '',
+    moduleCode: '', typeCode: 'IMPROVEMENT', severityCode: '', priorityCode: 'NORMAL', parentTaskID: '',
   }
   createPick.value = { product: createForm.value.productCode, module: '' }
   if (createForm.value.productCode) onCreateProductChange()
@@ -1103,9 +1118,7 @@ const openCreateFor = (parentId) => {
   createForm.value.parentTaskID = parentId || ''
 }
 const onCreateProductChange = () => {
-  const prod = createForm.value.productCode
-  const p = products.value.find(x => (x.code || x.productCode) === prod)
-  createForm.value.moduleCode = p?.defaultModuleCode || (createModules.value[0]?.code || '')
+  createForm.value.moduleCode = resolveModuleForProduct(createForm.value.productCode)
 }
 const submitCreate = async () => {
   if (userLoginData.value.username !== 'rajif') { createMsg.value = 'Only rajif can create tasks'; return }
@@ -1126,7 +1139,7 @@ const submitCreate = async () => {
       description: f.description.trim(),
       productCode: f.productCode,
       moduleCode: f.moduleCode,
-      typeCode: (f.typeCode || 'TASK').trim().toUpperCase(),
+      typeCode: (f.typeCode || 'IMPROVEMENT').trim().toUpperCase(),
       priorityCode: (f.priorityCode || 'NORMAL').trim().toUpperCase(),
     }
     if (f.severityCode.trim()) body.severityCode = f.severityCode.trim().toUpperCase()
@@ -1158,49 +1171,51 @@ const aiMsg = ref('')
 const aiText = ref('')
 const aiHasConfig = ref(false)
 const aiProposals = ref([])
-const aiTarget = ref({ productCode: '', moduleCode: '' })
-const aiPick = ref({ product: '', module: '' })
+const aiMode = ref('api') // 'api' or 'manual'
+const aiCandQuery = ref('')
+const aiSelected = ref([]) // kandidat product yang boleh dipilih AI (kosong = semua)
+const aiManualPrompt = ref('')
+const aiManualJson = ref('')
 const aiCfgKey = () => `task_ai_config_${userLoginData.value.username || 'anon'}`
 const aiCfg = () => {
   try { return JSON.parse(localStorage.getItem(aiCfgKey()) || 'null') } catch { return null }
 }
-const aiProductHits = computed(() => {
-  const q = aiPick.value.product.trim().toLowerCase()
-  const list = products.value.map(p => ({ code: p.code || p.productCode || p.name, name: p.name || '' }))
-  return (q ? list.filter(p => p.code.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)) : list).slice(0, 40)
+const aiProductsAll = computed(() => products.value
+  .map(p => ({ code: p.code || p.productCode || '', name: p.name || '' }))
+  .filter(p => p.code))
+const aiCandHits = computed(() => {
+  const q = aiCandQuery.value.trim().toLowerCase()
+  return (q ? aiProductsAll.value.filter(p => p.code.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)) : aiProductsAll.value).slice(0, 40)
 })
-const aiModules = computed(() => masterModules.value.filter(m => m.productCode === aiTarget.value.productCode))
-const aiModuleHits = computed(() => {
-  const q = aiPick.value.module.trim().toLowerCase()
-  const list = aiModules.value.map(m => ({ code: m.code, name: m.name || '' }))
-  return (q ? list.filter(m => m.code.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : list).slice(0, 40)
-})
-const pickAiProduct = (code) => {
-  aiTarget.value.productCode = code
-  aiPick.value.product = code
-  aiPick.value.module = ''
-  const p = products.value.find(x => (x.code || x.productCode) === code)
-  aiTarget.value.moduleCode = p?.defaultModuleCode || (aiModules.value[0]?.code || '')
+const toggleAiCandidate = (code) => {
+  const i = aiSelected.value.indexOf(code)
+  if (i >= 0) aiSelected.value.splice(i, 1)
+  else aiSelected.value.push(code)
 }
-const pickAiModule = (code) => {
-  aiTarget.value.moduleCode = code
-  aiPick.value.module = code
-}
+// daftar product yang dikirim ke AI / prompt manual: kandidat terpilih, atau semua
+const aiSendProducts = () => (aiSelected.value.length
+  ? aiProductsAll.value.filter(p => aiSelected.value.includes(p.code))
+  : aiProductsAll.value)
+// opsi dropdown product per baris — batasi ke kandidat kalau ada yang dipilih
+const rowProductOptions = computed(() => aiSendProducts())
+// module milik product baris ini — jadi opsi dropdown Module per baris
+const rowModules = (row) => masterModules.value.filter(m => m.productCode === row.productCode)
+const onRowProductChange = (row) => { row.moduleCode = resolveModuleForProduct(row.productCode) }
 const aiChecked = computed(() => aiProposals.value.filter(r => r.checked && r.state !== 'ok'))
 
-const openAi = () => {
+const openAi = async () => {
   if (userLoginData.value.username !== 'rajif') return
   aiMsg.value = ''
   aiProposals.value = []
   aiText.value = ''
   aiHasConfig.value = !!aiCfg()?.apiKey
-  if (!aiTarget.value.productCode && selectedProducts.value.length === 1) {
-    aiTarget.value.productCode = selectedProducts.value[0]
-    aiPick.value.product = selectedProducts.value[0]
-  }
   aiOpen.value = true
-  if (!masterModules.value.length) loadModules()
-  if (!products.value.length) fetchProducts()
+  if (!products.value.length) await fetchProducts()
+  if (!masterModules.value.length) await loadModules()
+  // seed kandidat dari filter Product yang sedang aktif (kalau belum ada pilihan)
+  if (!aiSelected.value.length && selectedProducts.value.length) {
+    aiSelected.value = [...selectedProducts.value]
+  }
 }
 
 const generateAiTasks = async () => {
@@ -1213,13 +1228,16 @@ const generateAiTasks = async () => {
   aiMsg.value = 'AI sedang menyusun task…'
   try {
     if (!products.value.length) await fetchProducts()
-    const prods = products.value
-      .map(p => ({ code: p.code || p.productCode || '', name: p.name || '' }))
-      .filter(p => p.code)
+    if (!masterModules.value.length) await loadModules()
+    const prods = aiSendProducts()
+    // modules untuk prompt AI: filter ke product kandidat
+    const mods = masterModules.value
+      .filter(m => prods.some(p => p.code === m.productCode))
+      .map(m => ({ productCode: m.productCode, code: m.code, name: m.name || '' }))
     const res = await fetch('/api/ai-tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, config: cfg, products: prods }),
+      body: JSON.stringify({ text, config: cfg, products: prods, modules: mods }),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
@@ -1230,8 +1248,9 @@ const generateAiTasks = async () => {
       description: t.description || '',
       priorityCode: t.priorityCode || 'NORMAL',
       severityCode: t.severityCode || '',
-      typeCode: t.typeCode || 'TASK',
+      typeCode: t.typeCode || 'IMPROVEMENT',
       productCode: t.productCode || '',
+      moduleCode: resolveModuleForProduct(t.productCode || ''), // auto — bisa diganti per baris
       state: '',
       result: '',
     }))
@@ -1245,6 +1264,111 @@ const generateAiTasks = async () => {
   }
 }
 
+const generateManualPrompt = () => {
+  if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can use this'; return }
+  const text = aiText.value.trim()
+  if (text.length < 20) { aiMsg.value = 'Tempel teks dulu (min 20 karakter)'; return }
+  if (!products.value.length) { aiMsg.value = 'Products belum dimuat'; return }
+  
+  const prods = aiSendProducts()
+  // modules untuk prompt AI: filter ke product kandidat
+  const mods = masterModules.value
+    .filter(m => prods.some(p => p.code === m.productCode))
+    .map(m => ({ productCode: m.productCode, code: m.code, name: m.name || '' }))
+  const productList = prods.length
+    ? prods.map(p => `${p.code} = ${p.name}`).join('\n')
+    : '(daftar product tidak tersedia)'
+  // buat module list per product untuk prompt
+  const modulesByProduct = {}
+  for (const m of mods) {
+    if (!modulesByProduct[m.productCode]) modulesByProduct[m.productCode] = []
+    modulesByProduct[m.productCode].push(`${m.code} = ${m.name}`)
+  }
+  const moduleList = Object.entries(modulesByProduct).length
+    ? Object.entries(modulesByProduct).map(([prod, modlist]) => `${prod}: ${modlist.join(', ')}`).join('\n')
+    : '(daftar module tidak tersedia)'
+
+  const system = `You turn one long text (meeting notes, spec, chat dump, ticket thread) into concrete engineering tasks for a task tracker.
+
+Reply with ONLY a JSON array. No prose, no markdown fences, no explanation.
+
+Each element:
+{
+  "title": string,            // <= 160 chars, imperative, specific
+  "description": string,      // 2-6 sentences: what to do + acceptance hints + any IDs/links from the source text
+  "priorityCode": "URGENT" | "HIGH" | "NORMAL" | "LOW",
+  "severityCode": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",
+  "typeCode": "ANALYSIS" | "BUG" | "FEATURE" | "IMPROVEMENT" | "SUBTASK",
+  "productCode": string,      // EXACTLY one code from the product list below, or "" when unsure
+  "moduleCode": string        // EXACTLY one code from the module list for that product, or "" when unsure
+}
+
+Rules:
+- Only tasks the text actually implies. Never invent features that are not there.
+- 1..15 tasks, ordered by how clearly the text states them.
+- Keep IDs, module names, URLs and numbers from the source text in the description.
+- If the text is not about tasks at all, return [].`
+
+  const userPrompt = `PRODUCT LIST:\n${productList}\n\nMODULE LIST (per product):\n${moduleList}\n\nSOURCE TEXT:\n${text}`
+  
+  aiManualPrompt.value = `SYSTEM:\n${system}\n\n---\n\nUSER:\n${userPrompt}`
+  aiMsg.value = '✓ Prompt siap — copy lalu paste ke Gemini web, copy respons JSON-nya, lalu paste di tab Import JSON'
+}
+
+const importManualJson = async () => {
+  if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can use this'; return }
+  const raw = aiManualJson.value.trim()
+  if (!raw) { aiMsg.value = 'Paste JSON dari Gemini dulu'; return }
+  
+  try {
+    // tolerant parse: strip code fences, take the outermost array
+    const cleaned = raw.replace(/```[a-z]*/gi, '').trim()
+    const s = cleaned.indexOf('[')
+    const e = cleaned.lastIndexOf(']')
+    if (s === -1 || e === -1 || e < s) throw new Error('Response bukan JSON array')
+    
+    const parsed = JSON.parse(cleaned.slice(s, e + 1))
+    if (!Array.isArray(parsed)) throw new Error('Response bukan array')
+    
+    const PRIORITY_OK = new Set(['URGENT', 'HIGH', 'NORMAL', 'LOW'])
+    const SEVERITY_OK = new Set(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
+    const TYPE_OK = new Set(['ANALYSIS', 'BUG', 'FEATURE', 'IMPROVEMENT', 'SUBTASK'])
+    if (!masterModules.value.length) await loadModules() // untuk auto-module per baris
+    const knownProducts = new Set(products.value.map(p => p.code || p.productCode).filter(Boolean))
+    
+    const tasks = parsed.slice(0, 15).map(t => {
+      const rawPriority = String(t?.priorityCode || 'NORMAL').trim().toUpperCase()
+      const severity = String(t?.severityCode || '').trim().toUpperCase()
+      const type = String(t?.typeCode || 'IMPROVEMENT').trim().toUpperCase()
+      const product = String(t?.productCode || '').trim()
+      return {
+        title: String(t?.title || '').trim().slice(0, 200),
+        description: String(t?.description || '').trim().slice(0, 4000),
+        priorityCode: PRIORITY_OK.has(rawPriority) ? rawPriority : 'NORMAL',
+        severityCode: SEVERITY_OK.has(severity) ? severity : '',
+        typeCode: TYPE_OK.has(type) ? type : 'IMPROVEMENT',
+        productCode: knownProducts.has(product) ? product : '',
+        moduleCode: knownProducts.has(product) ? resolveModuleForProduct(product) : '',
+      }
+    }).filter(t => t.title)
+    
+    if (!tasks.length) throw new Error('Tidak ada task yang valid dalam JSON')
+    
+    aiProposals.value = tasks.map((t, i) => ({
+      id: `${Date.now()}-${i}`,
+      checked: true,
+      ...t,
+      state: '',
+      result: '',
+    }))
+    
+    aiMsg.value = `\u2713 ${aiProposals.value.length} task diimpor — centang/edit lalu Approve`
+    aiManualJson.value = ''
+  } catch (err) {
+    aiMsg.value = `Parse error: ${err.message}`
+  }
+}
+
 const approveAi = async () => {
   if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can create tasks'; return }
   if (!actorUser.value || !actorToken.value) { aiMsg.value = 'Login as actor (\ud83d\udc64 bar above) first'; return }
@@ -1255,22 +1379,23 @@ const approveAi = async () => {
   let ok = 0
   let fail = 0
   const touched = new Set()
+  if (!masterModules.value.length) await loadModules() // dibutuhkan resolveModuleForProduct
   for (const row of rows) {
     row.state = ''
     row.result = ''
-    const productCode = row.productCode || aiTarget.value.productCode
-    const prod = products.value.find(x => (x.code || x.productCode) === productCode)
-    const moduleCode = row.moduleCode || aiTarget.value.moduleCode || prod?.defaultModuleCode || ''
+    const productCode = row.productCode
+    // module per baris: pilihan manual baris → auto-resolve dari product baris itu
+    const moduleCode = row.moduleCode || resolveModuleForProduct(productCode)
     if (!row.title.trim()) { row.state = 'err'; row.result = 'Title kosong'; fail++; continue }
-    if (!productCode) { row.state = 'err'; row.result = 'Product belum dipilih (picker di atas, atau isi productCode di baris ini)'; fail++; continue }
-    if (!moduleCode) { row.state = 'err'; row.result = 'Module kosong — pilih product yang punya default module'; fail++; continue }
+    if (!productCode) { row.state = 'err'; row.result = 'Product belum dipilih — pilih di dropdown baris ini'; fail++; continue }
+    if (!moduleCode) { row.state = 'err'; row.result = `Module kosong — product ${productCode} tidak punya module aktif di TaskMgr`; fail++; continue }
     try {
       const body = {
         title: row.title.trim().slice(0, 200),
         description: (row.description || '').trim(),
         productCode,
         moduleCode,
-        typeCode: (row.typeCode || 'TASK').trim().toUpperCase(),
+        typeCode: (row.typeCode || 'IMPROVEMENT').trim().toUpperCase(),
         priorityCode: (row.priorityCode || 'NORMAL').trim().toUpperCase(),
       }
       if (row.severityCode && row.severityCode.trim()) body.severityCode = row.severityCode.trim().toUpperCase()
@@ -1892,7 +2017,7 @@ const linkify = (text) => {
           <label class="create-label">Type</label>
           <input v-model="createForm.typeCode" type="text" list="type-options" class="create-input" />
           <datalist id="type-options">
-            <option value="TASK"></option><option value="BUG"></option><option value="FEATURE"></option><option value="ANALYSIS"></option>
+            <option value="ANALYSIS"></option><option value="BUG"></option><option value="FEATURE"></option><option value="IMPROVEMENT"></option><option value="SUBTASK"></option>
           </datalist>
           <label class="create-label">Parent ID</label>
           <input v-model="createForm.parentTaskID" type="text" placeholder="Optional — makes this a sub-task" class="create-input" />
@@ -1921,48 +2046,81 @@ const linkify = (text) => {
       </div>
       <div class="modal-body">
         <div v-if="userLoginData.username !== 'rajif'" class="worklog-msg err">Only rajif can use this</div>
-        <div v-else-if="!aiHasConfig" class="worklog-msg err">
-          Config AI belum ada — buka tab <b>⚙ AI</b>, isi base URL / API key / model, lalu Simpan.
+
+        <!-- Mode switcher -->
+        <div class="ai-mode-tabs">
+          <button :class="['ai-mode-tab', { active: aiMode === 'api' }]" @click="aiMode = 'api'">🔌 API Mode</button>
+          <button :class="['ai-mode-tab', { active: aiMode === 'manual' }]" @click="aiMode = 'manual'">📋 Manual (Gemini Web)</button>
         </div>
 
-        <label class="create-label">Tempel teks panjang (meeting note, spek, chat, thread tiket…)</label>
-        <textarea v-model="aiText" rows="7" class="create-input create-textarea"
-                  placeholder="Semakin lengkap teksnya, semakin presisi task yang dihasilkan. ID, nama modul, link, dan angka di teks asli akan ikut ke deskripsi task."></textarea>
-
-        <div class="ai-target">
-          <label class="create-label">Product *</label>
-          <span class="pick-wrap">
-            <input v-model="aiPick.product" type="text" class="create-input"
-                   placeholder="Type to search product… (dipakai untuk semua usulan yang tidak punya product sendiri)"
-                   @input="aiTarget.productCode = ''" />
-            <div v-if="aiPick.product && !aiTarget.productCode && aiProductHits.length" class="pick-popup">
-              <button v-for="p in aiProductHits" :key="p.code" type="button" class="pick-option" @click="pickAiProduct(p.code)">
-                <span class="mono">{{ p.code }}</span> — {{ p.name }}
-              </button>
-            </div>
-            <div v-else-if="aiTarget.productCode" class="pick-chosen">✓ {{ aiTarget.productCode }}</div>
-          </span>
-
-          <label class="create-label">Module *</label>
-          <span class="pick-wrap">
-            <input v-model="aiPick.module" type="text" class="create-input"
-                   :disabled="!aiTarget.productCode"
-                   :placeholder="aiTarget.productCode ? 'Type to search module…' : 'Pick a product first'"
-                   @input="aiTarget.moduleCode = ''" />
-            <div v-if="aiPick.module && !aiTarget.moduleCode && aiModuleHits.length" class="pick-popup">
-              <button v-for="m in aiModuleHits" :key="m.code" type="button" class="pick-option" @click="pickAiModule(m.code)">
-                <span class="mono">{{ m.code }}</span> — {{ m.name }}
-              </button>
-            </div>
-            <div v-else-if="aiTarget.moduleCode" class="pick-chosen">✓ {{ aiTarget.moduleCode }}</div>
-          </span>
+        <!-- Kandidat product (berlaku untuk kedua mode): AI hanya boleh memilih
+             dari daftar ini; baris yang AI anggap tidak jelas dikosongkan dan
+             dipilih manual per baris di daftar hasil. -->
+        <label class="create-label">Kandidat product untuk AI — klik untuk toggle (kosongkan = semua product)</label>
+        <span class="pick-wrap">
+          <input v-model="aiCandQuery" type="text" class="create-input"
+                 placeholder="Type to search product… (multi-select)" />
+          <div v-if="aiCandQuery && aiCandHits.length" class="pick-popup">
+            <button v-for="p in aiCandHits" :key="p.code" type="button" class="pick-option" @click="toggleAiCandidate(p.code)">
+              <span class="mono">{{ p.code }}</span> — {{ p.name }}{{ aiSelected.includes(p.code) ? ' ✓' : '' }}
+            </button>
+          </div>
+        </span>
+        <div class="ai-cand-chips">
+          <button v-for="code in aiSelected" :key="code" type="button" class="ai-prod-chip diff"
+                  @click="toggleAiCandidate(code)" title="klik untuk lepas dari kandidat">{{ code }} ✕</button>
+          <span v-if="!aiSelected.length" class="modal-dim">Belum ada pilihan — semua product dikirim sebagai kandidat.</span>
+          <span v-else class="modal-dim">{{ aiSelected.length }} product kandidat</span>
         </div>
 
-        <div class="modal-actions">
-          <button class="action-btn" @click="generateAiTasks" :disabled="aiBusy || !aiHasConfig">
-            {{ aiBusy ? 'Memproses…' : '\ud83d\udd2e Generate dari teks' }}
-          </button>
-          <span class="modal-dim">POST /api/ai-tasks — teks dikirim ke model kamu via proxy; TaskMgr belum disentuh</span>
+        <!-- API Mode -->
+        <div v-if="aiMode === 'api'">
+          <div v-if="!aiHasConfig" class="worklog-msg err">
+            Config AI belum ada — buka tab <b>⚙ AI</b>, isi base URL / API key / model, lalu Simpan.
+          </div>
+
+          <label class="create-label">Tempel teks panjang (meeting note, spek, chat, thread tiket…)</label>
+          <textarea v-model="aiText" rows="7" class="create-input create-textarea"
+                    placeholder="Semakin lengkap teksnya, semakin presisi task yang dihasilkan. ID, nama modul, link, dan angka di teks asli akan ikut ke deskripsi task."></textarea>
+
+          <div class="modal-actions">
+            <button class="action-btn" @click="generateAiTasks" :disabled="aiBusy || !aiHasConfig">
+              {{ aiBusy ? 'Memproses…' : '\ud83d\udd2e Generate dari teks' }}
+            </button>
+            <span class="modal-dim">POST /api/ai-tasks — teks dikirim ke model kamu via proxy; TaskMgr belum disentuh</span>
+          </div>
+        </div>
+
+        <!-- Manual Mode (for Gemini Web) -->
+        <div v-if="aiMode === 'manual'">
+          <label class="create-label">Tempel teks panjang (meeting note, spek, chat, thread tiket…)</label>
+          <textarea v-model="aiText" rows="5" class="create-input create-textarea"
+                    placeholder="Semakin lengkap teksnya, semakin presisi task yang dihasilkan."></textarea>
+
+          <div class="modal-actions">
+            <button class="action-btn" @click="generateManualPrompt" :disabled="!aiText.trim()">
+              📝 Generate Prompt untuk Gemini
+            </button>
+            <span class="modal-dim">Buat prompt lengkap, copy ke Gemini web</span>
+          </div>
+
+          <div v-if="aiManualPrompt">
+            <label class="create-label">Prompt (copy ini ke Gemini web)</label>
+            <textarea v-model="aiManualPrompt" rows="8" class="create-input create-textarea mono-text" readonly
+                      @click="$event.target.select()"
+                      placeholder="Klik Generate Prompt dulu"></textarea>
+
+            <label class="create-label">Paste JSON response dari Gemini</label>
+            <textarea v-model="aiManualJson" rows="6" class="create-input create-textarea"
+                      placeholder="Paste JSON array dari Gemini di sini…"></textarea>
+
+            <div class="modal-actions">
+              <button class="action-btn" @click="importManualJson" :disabled="!aiManualJson.trim()">
+                📥 Import JSON
+              </button>
+              <span class="modal-dim">Parse JSON dan populate proposals</span>
+            </div>
+          </div>
         </div>
 
         <div v-if="aiProposals.length" class="ai-list">
@@ -1985,16 +2143,24 @@ const linkify = (text) => {
                   <option value="LOW"></option><option value="MEDIUM"></option><option value="HIGH"></option><option value="CRITICAL"></option>
                 </datalist>
                 <label class="ai-mini-label">Type</label>
-                <input v-model="row.typeCode" type="text" list="ai-type-options" class="create-input ai-mini-input" placeholder="TASK" />
+                <input v-model="row.typeCode" type="text" list="ai-type-options" class="create-input ai-mini-input" placeholder="IMPROVEMENT" />
                 <datalist id="ai-type-options">
-                  <option value="TASK"></option><option value="BUG"></option><option value="FEATURE"></option><option value="ANALYSIS"></option>
+                  <option value="ANALYSIS"></option><option value="BUG"></option><option value="FEATURE"></option><option value="IMPROVEMENT"></option><option value="SUBTASK"></option>
                 </datalist>
-                <span v-if="row.productCode" class="ai-prod-chip"
-                      :class="{ diff: row.productCode !== aiTarget.productCode }"
-                      :title="row.productCode === aiTarget.productCode ? 'Sama dengan picker di atas' : 'AI memilih product ini untuk baris ini — dipakai saat approve'"
-                      @click="row.productCode = row.productCode === aiTarget.productCode ? '' : aiTarget.productCode">
-                  {{ row.productCode }}†
-                </span>
+                <label class="ai-mini-label">Product</label>
+                <select v-model="row.productCode" class="create-input ai-mini-select" :class="{ 'ai-need-pick': !row.productCode }"
+                        @change="onRowProductChange(row)" title="kosong = AI tidak yakin — pilih manual di sini">
+                  <option value="">— pilih manual —</option>
+                  <option v-for="p in rowProductOptions" :key="p.code" :value="p.code">{{ p.code }}</option>
+                </select>
+                <label class="ai-mini-label">Module</label>
+                <select v-model="row.moduleCode" class="create-input ai-mini-select"
+                        :disabled="!row.productCode"
+                        :class="{ 'ai-need-pick': row.productCode && !row.moduleCode }"
+                        :title="row.productCode ? 'terisi otomatis dari product — boleh diganti sebelum Approve' : 'Pilih product dulu'">
+                  <option value="" disabled hidden>{{ row.productCode ? (row.moduleCode ? row.moduleCode : '— pilih module —') : 'pilih product dulu' }}</option>
+                  <option v-for="m in rowModules(row)" :key="m.code" :value="m.code">{{ m.code }}</option>
+                </select>
               </div>
               <div v-if="row.result" class="ai-row-result" :class="row.state">{{ row.result }}</div>
             </div>
@@ -2820,6 +2986,37 @@ input {
 .ai-btn { background: #7c3aed; }
 .ai-btn:hover { background: #6d28d9; }
 .ai-box { width: min(940px, 95vw); max-width: 940px; }
+.ai-mode-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #e5e7eb;
+  padding-bottom: 8px;
+}
+.ai-mode-tab {
+  padding: 8px 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px 6px 0 0;
+  background: #f9fafb;
+  color: #6b7280;
+  cursor: pointer;
+  font-size: 0.9rem;
+  transition: all 0.2s;
+}
+.ai-mode-tab:hover { background: #f3f4f6; }
+.ai-mode-tab.active {
+  background: white;
+  color: #1f2937;
+  border-bottom-color: white;
+  font-weight: 600;
+  position: relative;
+  bottom: -1px;
+}
+.mono-text {
+  font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
 .ai-target {
   display: grid;
   grid-template-columns: 74px 1fr;
@@ -2828,6 +3025,14 @@ input {
   margin-top: 12px;
 }
 .ai-target .create-label { padding-top: 8px; }
+.ai-cand-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 6px;
+}
+.ai-need-pick { border-color: #f59e0b !important; background: #fffbeb; }
 .ai-list {
   display: flex;
   flex-direction: column;

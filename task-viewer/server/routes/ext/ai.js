@@ -12,7 +12,7 @@ const AI_TIMEOUT_MS = 120000
 const AI_MAX_TASKS = 15
 const PRIORITY_OK = new Set(['URGENT', 'HIGH', 'NORMAL', 'LOW']) // no MEDIUM — server maps it to NORMAL
 const SEVERITY_OK = new Set(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
-const TYPE_OK = new Set(['TASK', 'BUG', 'FEATURE', 'ANALYSIS'])
+const TYPE_OK = new Set(['ANALYSIS', 'BUG', 'FEATURE', 'IMPROVEMENT', 'SUBTASK']) // live TaskMgr 2026-10: tanpa TASK; SUBTASK dipaksa server saat parentTaskID ada
 
 const aiConfigFrom = (raw) => {
   const c = raw || {}
@@ -45,8 +45,12 @@ const aiChat = async (cfg, messages, opts = {}) => {
     throw new Error(`AI ${res.status}: ${t.slice(0, 400) || res.statusText}`)
   }
   const data = await res.json().catch(() => null)
+  if (!data) throw new Error('AI response bukan JSON valid')
   const content = data?.choices?.[0]?.message?.content
-  if (!content || typeof content !== 'string') throw new Error('AI tidak mengembalikan content')
+  if (!content || typeof content !== 'string') {
+    const debug = JSON.stringify(data).slice(0, 300)
+    throw new Error(`AI tidak mengembalikan content. Response: ${debug}`)
+  }
   return content
 }
 
@@ -87,6 +91,25 @@ aiRouter.post('/api/ai-tasks', express.json({ limit: '1mb' }), async (req, res) 
     ? products.map(p => `${p.code} = ${p.name}`).join('\n')
     : '(daftar product tidak dikirim — kosongkan productCode)'
 
+  // modules: [{ productCode, code, name }] — dikirim klien, dipakai untuk prompt + validasi
+  const modules = (Array.isArray(req.body?.modules) ? req.body.modules : [])
+    .map(m => ({
+      productCode: String(m?.productCode || '').trim(),
+      code: String(m?.code || '').trim(),
+      name: String(m?.name || '').trim()
+    }))
+    .filter(m => m.productCode && m.code)
+
+  // buat module list per product untuk prompt
+  const modulesByProduct = {}
+  for (const m of modules) {
+    if (!modulesByProduct[m.productCode]) modulesByProduct[m.productCode] = []
+    modulesByProduct[m.productCode].push(`${m.code} = ${m.name}`)
+  }
+  const moduleList = Object.entries(modulesByProduct).length
+    ? Object.entries(modulesByProduct).map(([prod, mods]) => `${prod}: ${mods.join(', ')}`).join('\n')
+    : '(daftar module tidak dikirim — kosongkan moduleCode)'
+
   const system = `You turn one long text (meeting notes, spec, chat dump, ticket thread) into concrete engineering tasks for a task tracker.
 
 Reply with ONLY a JSON array. No prose, no markdown fences, no explanation.
@@ -97,8 +120,9 @@ Each element:
   "description": string,      // 2-6 sentences: what to do + acceptance hints + any IDs/links from the source text
   "priorityCode": "URGENT" | "HIGH" | "NORMAL" | "LOW",
   "severityCode": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",
-  "typeCode": "TASK" | "BUG" | "FEATURE" | "ANALYSIS",
-  "productCode": string       // EXACTLY one code from the product list below, or "" when unsure
+  "typeCode": "ANALYSIS" | "BUG" | "FEATURE" | "IMPROVEMENT" | "SUBTASK",
+  "productCode": string,      // EXACTLY one code from the product list below, or "" when unsure
+  "moduleCode": string        // EXACTLY one code from the module list for that product, or "" when unsure
 }
 
 Rules:
@@ -110,7 +134,7 @@ Rules:
   try {
     const raw = await aiChat(cfg, [
       { role: 'system', content: system },
-      { role: 'user', content: `PRODUCT LIST:\n${productList}\n\nSOURCE TEXT:\n${text}` },
+      { role: 'user', content: `PRODUCT LIST:\n${productList}\n\nMODULE LIST (per product):\n${moduleList}\n\nSOURCE TEXT:\n${text}` },
     ])
 
     // tolerant parse: strip code fences, take the outermost array
@@ -125,20 +149,25 @@ Rules:
     if (!Array.isArray(parsed)) return res.status(502).json({ error: 'Respons AI bukan array' })
 
     const knownProducts = new Set(products.map(p => p.code))
+    // module validation: hanya module yang dikirim klien untuk product tsb
+    const knownModules = new Set()
+    for (const m of modules) {
+      knownModules.add(`${m.productCode}:${m.code}`)
+    }
     const tasks = parsed.slice(0, AI_MAX_TASKS).map(t => {
       const rawPriority = String(t?.priorityCode || 'NORMAL').trim().toUpperCase()
       const severity = String(t?.severityCode || '').trim().toUpperCase()
-      const type = String(t?.typeCode || 'TASK').trim().toUpperCase()
+      const type = String(t?.typeCode || 'IMPROVEMENT').trim().toUpperCase()
       const product = String(t?.productCode || '').trim()
+      const module = String(t?.moduleCode || '').trim()
       return {
         title: String(t?.title || '').trim().slice(0, 200),
         description: String(t?.description || '').trim().slice(0, 4000),
         priorityCode: PRIORITY_OK.has(rawPriority) ? rawPriority : 'NORMAL',
         severityCode: SEVERITY_OK.has(severity) ? severity : '',
-        typeCode: TYPE_OK.has(type) ? type : 'TASK',
-        // only accept a product the client actually knows; otherwise let the
-        // shared picker in the UI decide
+        typeCode: TYPE_OK.has(type) ? type : 'IMPROVEMENT',
         productCode: knownProducts.has(product) ? product : '',
+        moduleCode: product && knownModules.has(`${product}:${module}`) ? module : '',
       }
     }).filter(t => t.title)
 

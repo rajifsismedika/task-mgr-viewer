@@ -80,13 +80,19 @@ menjadi draft task, direview dulu, baru dibuat di TaskManager.
    Config disimpan per user di localStorage, kunci
    `task_ai_config_<username>`.
 2. Tab **Tasks** → tombol **✨ AI Tasks** (khusus rajif, sejajar ＋ New Task) →
-   tempel teks → **Generate**.
+   pilih **kandidat product** (multi-select; kosongkan = semua product) →
+   tempel teks → **Generate** (atau pakai tab **Manual** untuk Gemini web:
+   copy prompt → paste JSON hasilnya).
 3. Frontend mengirim `{ text, config, products }` ke **`POST /api/ai-tasks`**
-   di proxy; proxy-lah yang memanggil `POST <baseUrl>/chat/completions`
-   (key tidak pernah masuk bundle dan tidak pernah sampai ke TaskMgr).
+   di proxy (`products` = kandidat terpilih saja); proxy-lah yang memanggil
+   `POST <baseUrl>/chat/completions` (key tidak pernah masuk bundle dan tidak
+   pernah sampai ke TaskMgr).
 4. Hasilnya muncul sebagai daftar draft: boleh dicentang, diedit judul /
-   deskripsi / priority / severity / type, plus picker Product & Module yang
-   sama dengan form New Task.
+   deskripsi / priority / severity / type, plus **dropdown Product per baris**
+   (AI hanya memilih dari kandidat; kalau tidak yakin dikosongkan → pilih
+   manual) dan **dropdown Module per baris** (terisi otomatis dari product,
+   module aktif pertama milik product tsb — `MasterProduct` tidak punya
+   `defaultModuleCode` — dan bisa dipilih ulang sebelum Approve).
 5. **Approve & Create** → tiap baris yang dicentang di-`POST /api/v1/tasks`
    memakai token actor (👤 bar). Gagal per baris ditampilkan verbatim dan
    tidak membatalkan baris lain; setelah selesai, daftar task ikut direfresh.
