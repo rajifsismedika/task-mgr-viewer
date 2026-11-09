@@ -1,60 +1,39 @@
 <script setup>
 import { ref, onMounted, computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import UsersPage from './UsersPage.vue'
 import StatsPage from './StatsPage.vue'
 import WeeklyPlanPage from './WeeklyPlanPage.vue'
 import AiSettingsPage from './AiSettingsPage.vue'
+import { useAuthStore } from './stores/auth'
+import { tmGet, tmPost, tmTaskUrl } from './api/tm'
 
-// --- version / update check ---
-const BUILD_ID = Date.now() // set at build time, embedded in JS bundle
-const newBuildAvailable = ref(false)
+// Fase 2 slice 3: tab aktif + deep-link detail ikut URL (#/tasks/:id);
+// shell (sidebar, kartu user, logout) pindah ke layouts/AppLayout.vue.
+const auth = useAuthStore()
+const router = useRouter()
+const route = useRoute()
+
+// --- version check dihapus (2026-10-29 atas permintaan: tanpa banner
+// "New version available" — bundle terbaru selalu tampil via reload biasa) ---
 
 onMounted(async () => {
-  if (!taskToken.value) {
-    await loginAndFetch()
-  }
   await loadUserNames()
   await loadCustomTags()
-  if (taskToken.value) {
-    await fetchProducts()
-    await loadMasterUserList()
-    // no auto-select: tasks load only for products chosen in the Product filter
-    if (selectedProducts.value.length) fetchTasks()
-  }
-  // poll for new build
-  checkNewBuild()
-  setInterval(checkNewBuild, 15_000)
+  await fetchProducts()
+  await loadMasterUserList()
+  // no auto-select: tasks load only for products chosen in the Product filter
+  if (selectedProducts.value.length) fetchTasks()
+  // deep-link /#/tasks/:id → buka modal detail
+  if (route.params.id) openDetail(String(route.params.id))
 })
-
-async function checkNewBuild() {
-  try {
-    const res = await fetch('/version.json?t=' + Date.now())
-    if (!res.ok) return
-    const v = await res.json()
-    const seenId = localStorage.getItem('task_build_id')
-    if (!seenId) {
-      localStorage.setItem('task_build_id', String(v.buildId))
-      return
-    }
-    if (v.buildId !== Number(seenId)) newBuildAvailable.value = true
-  } catch { /* ignore */ }
-}
-
-function reloadApp() {
-  localStorage.setItem('task_build_id', String(BUILD_ID))
-  location.reload()
-}
-
-const logout = () => {
-  taskToken.value = ''
-  localStorage.removeItem('task_token')
-}
 
 const tasks = ref([])
 const products = ref([])
 const error = ref(null)
 const loading = ref(false)
-const activePage = ref('tasks')
+// Tab aktif = segmen URL (/#/stats dst.); menulis tab = router.push.
+const activePage = computed(() => String(route.params.tab || 'tasks'))
 
 // One shared active week: date is always normalized to Monday (local time).
 const localDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -87,49 +66,18 @@ const planTask = async (task, isAdhoc) => {
 const forgetPlanEntry = taskID => { delete activePlanEntries.value[taskID] }
 const updatePlanEntry = p => { activePlanEntries.value[p.taskID] = { ...p } }
 
-const taskToken = ref(localStorage.getItem('task_token') || '')
 const fetchStatus = ref('')
 const hideDone = ref(false)
 
 const fetchProducts = async () => {
-  if (!taskToken.value) return
-  const res = await fetch('/api/v1/master/products', {
-    headers: { 'Authorization': `Bearer ${taskToken.value}` }
-  })
+  const res = await tmGet('/api/v1/master/products')
   if (res.ok) {
     const data = await res.json()
     products.value = Array.isArray(data) ? data : (data.items || data.data || [])
   }
 }
 
-const loginAndFetch = async () => {
-  loading.value = true
-  error.value = null
-  fetchStatus.value = 'Logging in...'
-
-  try {
-    // The service token is minted server-side from env-held credentials;
-    // the browser never holds the rajif password. (Fase 2: reads move
-    // behind the user session entirely.)
-    const loginRes = await fetch('/api/service-token')
-
-    if (!loginRes.ok) throw new Error('Service login failed')
-    const data = await loginRes.json()
-    taskToken.value = data.accessToken
-    localStorage.setItem('task_token', taskToken.value)
-    await loadUserNames()
-    await loadCustomTags()
-
-    await fetchProducts()
-    if (selectedProducts.value.length) await fetchTasks()
-  } catch (err) {
-    error.value = err.message
-    loading.value = false
-  }
-}
-
 const fetchTasks = async () => {
-  if (!taskToken.value) return loginAndFetch()
   // Tasks are only fetched for products explicitly selected in the Product filter.
   if (!selectedProducts.value.length) {
     tasks.value = []
@@ -153,14 +101,12 @@ const fetchTasks = async () => {
       while (true) {
         const url = `/api/v1/tasks?pageSize=${pageSize}&page=${currentPage}&product=${encodeURIComponent(product)}`
 
-        const res = await fetch(url, {
-          headers: { 'Authorization': `Bearer ${taskToken.value}` }
-        })
+        const res = await tmGet(url)
 
         if (res.status === 401) {
-          taskToken.value = ''
-          localStorage.removeItem('task_token')
-          return loginAndFetch()
+          error.value = 'Session expired — muat ulang halaman (F5)'
+          loading.value = false
+          return
         }
 
         if (!res.ok) {
@@ -340,9 +286,7 @@ const updateUserName = async (uid, name) => {
 // ponytail: persists one-by-one via updateUserName; add a bulk proxy route if
 // the user count ever makes this slow.
 const pullMasterUsers = async () => {
-  const res = await fetch('/api/v1/master/users', {
-    headers: { Authorization: `Bearer ${taskToken.value}` },
-  })
+  const res = await tmGet('/api/v1/master/users')
   if (!res.ok) throw new Error(`Failed to load users (HTTP ${res.status})`)
   const users = await res.json()
   let added = 0
@@ -755,55 +699,13 @@ const getPriorityColor = (p) => ({
 
 // old onMounted removed — moved up for version polling
 
-// --- actor auth (👤 Taskmanager bar): login stores user detail + actor token.
-// Reads (products/tasks) stay on the shared rajif taskToken; mutations
-// (take/dev-done/assignments/notes) use the actor's own token + user id.
-const actorUser = ref(JSON.parse(localStorage.getItem('task_actor') || 'null'))
-const actorToken = ref(localStorage.getItem('task_actor_token') || '')
-const actorLoading = ref(false)
+// --- master users (untuk dropdown assign) ---
 const masterUsers = ref([])
-const userLoginData = ref(JSON.parse(localStorage.getItem('user_credentials') || 'null') || { username: '', password: '' })
-const userLoginError = ref('')
 
-const loginActor = async (silent) => {
-  if (!userLoginData.value.username || !userLoginData.value.password) {
-    if (!silent) userLoginError.value = 'Enter username + password'
-    return
-  }
-  actorLoading.value = true
-  userLoginError.value = ''
-  try {
-    const res = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(userLoginData.value),
-    })
-    if (!res.ok) throw new Error(`Login failed (HTTP ${res.status})`)
-    const data = await res.json()
-    actorUser.value = data.user
-    actorToken.value = data.accessToken
-    localStorage.setItem('task_actor', JSON.stringify(data.user))
-    localStorage.setItem('task_actor_token', data.accessToken)
-    localStorage.setItem('user_credentials', JSON.stringify(userLoginData.value))
-  } catch (err) {
-    if (!silent) userLoginError.value = err.message
-  } finally {
-    actorLoading.value = false
-  }
-}
-const logoutActor = () => {
-  actorUser.value = null
-  actorToken.value = ''
-  localStorage.removeItem('task_actor')
-  localStorage.removeItem('task_actor_token')
-}
-
-// Active master users for the assign-target dropdown (reads use taskToken).
+// Active master users for the assign-target dropdown (reads via /api/tm).
 const loadMasterUserList = async () => {
   try {
-    const res = await fetch('/api/v1/master/users', {
-      headers: { Authorization: `Bearer ${taskToken.value}` },
-    })
+    const res = await tmGet('/api/v1/master/users')
     if (!res.ok) return
     const u = await res.json()
     masterUsers.value = (Array.isArray(u) ? u : (u.items || [])).filter(x => x.active)
@@ -834,23 +736,18 @@ const toggleWorklog = (task) => {
 const submitWorklog = async (task) => {
   const id = task.taskID || task.id
   if (!worklogForm.value.description.trim() || !worklogForm.value.hours) return
-  if (!userLoginData.value.username || !userLoginData.value.password) {
-    worklogMsg.value = { taskId: id, ok: false, text: 'Enter credentials above' }
-    return
-  }
   worklogSubmitting.value = true
   worklogMsg.value = { taskId: null, ok: false, text: '' }
   try {
+    // identitas = sesi login (server pakai cookie TM tersimpan); tanpa kredensial di body
     const res = await fetch('/api/worklog', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
         taskId: id,
         description: worklogForm.value.description.trim(),
         date: worklogForm.value.date,
         hours: String(worklogForm.value.hours),
-        username: userLoginData.value.username,
-        password: userLoginData.value.password,
       }),
     })
     if (!res.ok) {
@@ -858,7 +755,6 @@ const submitWorklog = async (task) => {
       throw new Error(txt || res.statusText)
     }
     worklogMsg.value = { taskId: id, ok: true, text: '✓ Logged' }
-    localStorage.setItem('user_credentials', JSON.stringify(userLoginData.value))
     worklogForm.value = { description: '', date: todayStr(), hours: '' }
     setTimeout(() => { worklogMsg.value.taskId = null }, 2500)
   } catch (err) {
@@ -881,11 +777,10 @@ const openDetail = async (id) => {
   detailDiscussion.value = []
   detailError.value = ''
   detailLoading.value = true
-  const auth = { 'Authorization': `Bearer ${taskToken.value}` }
   try {
     const [taskRes, discRes] = await Promise.all([
-      fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, { headers: auth }),
-      fetch(`/api/v1/tasks/${encodeURIComponent(id)}/discussion?limit=100`, { headers: auth }),
+      tmGet(`/api/v1/tasks/${encodeURIComponent(id)}`),
+      tmGet(`/api/v1/tasks/${encodeURIComponent(id)}/discussion?limit=100`),
     ])
     if (!taskRes.ok) throw new Error(`task HTTP ${taskRes.status}`)
     // live GET returns the task object directly (description, attachments,
@@ -902,10 +797,18 @@ const openDetail = async (id) => {
   } finally {
     detailLoading.value = false
   }
+  // modal → URL: /#/tasks/<id> supaya bisa di-share / di-refresh
+  if (route.name === 'app' && route.params.tab === 'tasks' && route.params.id !== id) {
+    router.replace({ name: 'app', params: { tab: 'tasks', id } })
+  }
 }
-const closeDetail = () => { detailTaskId.value = null; detailTask.value = null; detailDiscussion.value = []; detailError.value = ''; detailActionMsg.value = ''; detailNoteText.value = ''; detailAssignUser.value = ''; detailAssignQuery.value = '' }
+const closeDetail = () => { detailTaskId.value = null; detailTask.value = null; detailDiscussion.value = []; detailError.value = ''; detailActionMsg.value = ''; detailNoteText.value = ''; detailAssignUser.value = ''; detailAssignQuery.value = ''; if (route.params.id) router.replace({ name: 'app', params: { tab: route.params.tab } }) }
+// deep-link sinkron dua arah: URL → modal (navigasi client-side) dan modal → URL
+watch(() => route.params.id, (id) => {
+  if (id && id !== detailTaskId.value) openDetail(String(id))
+})
 
-// --- task actions (actor token + actor user id; reads stay on rajif taskToken) ---
+// --- task actions (POST /api/tm dengan token pengguna sesi → audit benar) ---
 const detailActionMsg = ref('')
 const detailActionBusy = ref('')
 const detailNoteText = ref('')
@@ -930,14 +833,6 @@ const resolveAssignUser = () => {
     (u.displayName || u.username || '').toLowerCase() === q || (u.username || '').toLowerCase() === q)
   detailAssignUser.value = hits.length === 1 ? hits[0].id : ''
 }
-const actorHeaders = () => ({ 'Authorization': `Bearer ${actorToken.value}`, 'Content-Type': 'application/json' })
-const needActor = () => {
-  if (!actorUser.value || !actorToken.value) {
-    detailActionMsg.value = 'Log in as actor first (👤 bar above)'
-    return false
-  }
-  return true
-}
 // Merge RoutineTaskResponse summary into row + open modal, then refresh list.
 const applyTaskSummary = async (id, summary) => {
   const i = tasks.value.findIndex(t => (t.taskID || t.id) === id)
@@ -946,14 +841,10 @@ const applyTaskSummary = async (id, summary) => {
   await fetchTasks()
 }
 const takeTask = async () => {
-  if (!needActor()) return
   detailActionBusy.value = 'take'
   detailActionMsg.value = ''
   try {
-    const res = await fetch(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/take`, {
-      method: 'POST', headers: actorHeaders(),
-      body: JSON.stringify({ actorUserID: actorUser.value.id }),
-    })
+    const res = await tmPost(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/take`, { actorUserID: auth.user.id })
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
     detailActionMsg.value = '✓ Taken'
     await applyTaskSummary(detailTaskId.value, await res.json())
@@ -961,14 +852,10 @@ const takeTask = async () => {
   finally { detailActionBusy.value = '' }
 }
 const devDoneTask = async () => {
-  if (!needActor()) return
   detailActionBusy.value = 'devdone'
   detailActionMsg.value = ''
   try {
-    const res = await fetch(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/dev-done`, {
-      method: 'POST', headers: actorHeaders(),
-      body: JSON.stringify({ actorUserID: actorUser.value.id }),
-    })
+    const res = await tmPost(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/dev-done`, { actorUserID: auth.user.id })
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
     detailActionMsg.value = '✓ Dev done'
     await applyTaskSummary(detailTaskId.value, await res.json())
@@ -976,18 +863,16 @@ const devDoneTask = async () => {
   finally { detailActionBusy.value = '' }
 }
 const assignTask = async () => {
-  if (!needActor()) return
-  if (userLoginData.value.username !== 'rajif') { detailActionMsg.value = 'Only rajif can assign tasks'; return }
+  if (!auth.can('canManageTasks')) { detailActionMsg.value = 'Hanya lead yang boleh assign'; return }
   resolveAssignUser()
   if (!detailAssignUser.value) { detailActionMsg.value = 'Pick a user from the list'; return }
   detailActionBusy.value = 'assign'
   detailActionMsg.value = ''
   try {
-    const res = await fetch(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/assignments`, {
-      method: 'POST', headers: actorHeaders(),
+    const res = await tmPost(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/assignments`, {
       // Server strict-decodes this body (DisallowUnknownFields): no actorUserID.
-      // The actor is derived from the bearer JWT, not the body.
-      body: JSON.stringify({ mode: 'reassign', targetUserID: detailAssignUser.value }),
+      // The actor is derived from the bearer JWT (token pengguna sesi), not the body.
+      mode: 'reassign', targetUserID: detailAssignUser.value,
     })
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
     detailActionMsg.value = '✓ Reassigned'
@@ -996,16 +881,12 @@ const assignTask = async () => {
   finally { detailActionBusy.value = '' }
 }
 const postNote = async () => {
-  if (!needActor()) return
   const note = detailNoteText.value.trim()
   if (!note) { detailActionMsg.value = 'Note is empty'; return }
   detailActionBusy.value = 'note'
   detailActionMsg.value = ''
   try {
-    const res = await fetch(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/notes`, {
-      method: 'POST', headers: actorHeaders(),
-      body: JSON.stringify({ note }),
-    })
+    const res = await tmPost(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/notes`, { note })
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
     detailNoteText.value = ''
     detailActionMsg.value = '✓ Note added'
@@ -1023,17 +904,10 @@ const refreshRow = (id, summary) => {
 }
 const quickAction = async (task, action) => {
   const id = task.taskID || task.id
-  if (!actorUser.value || !actorToken.value) {
-    rowMsg.value = { id, ok: false, text: 'Login as actor (👤 bar above) first' }
-    return
-  }
   rowBusy.value[id] = action
   rowMsg.value = { id, ok: false, text: '' }
   try {
-    const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST', headers: actorHeaders(),
-      body: JSON.stringify({ actorUserID: actorUser.value.id }),
-    })
+    const res = await tmPost(`/api/v1/tasks/${encodeURIComponent(id)}/${action}`, { actorUserID: auth.user.id })
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
     rowMsg.value = { id, ok: true, text: action === 'take' ? '✓ Taken' : '✓ Dev done' }
     refreshRow(id, await res.json())
@@ -1053,9 +927,7 @@ const createForm = ref({ title: '', description: '', productCode: '', moduleCode
 const masterModules = ref([])
 const loadModules = async () => {
   try {
-    const res = await fetch('/api/v1/master/modules', {
-      headers: { Authorization: `Bearer ${taskToken.value}` },
-    })
+    const res = await tmGet('/api/v1/master/modules')
     if (!res.ok) return
     const m = await res.json()
     masterModules.value = (Array.isArray(m) ? m : (m.items || [])).filter(x => x.active !== false)
@@ -1121,8 +993,7 @@ const onCreateProductChange = () => {
   createForm.value.moduleCode = resolveModuleForProduct(createForm.value.productCode)
 }
 const submitCreate = async () => {
-  if (userLoginData.value.username !== 'rajif') { createMsg.value = 'Only rajif can create tasks'; return }
-  if (!actorUser.value || !actorToken.value) { createMsg.value = 'Login as actor (👤 bar above) first'; return }
+  if (!auth.can('canManageTasks')) { createMsg.value = 'Hanya lead yang boleh membuat task'; return }
   const f = createForm.value
   if (!f.title.trim()) { createMsg.value = 'Title is required'; return }
   if (!f.productCode) { createMsg.value = 'Pick a product'; return }
@@ -1144,9 +1015,7 @@ const submitCreate = async () => {
     }
     if (f.severityCode.trim()) body.severityCode = f.severityCode.trim().toUpperCase()
     if (f.parentTaskID.trim()) body.parentTaskID = f.parentTaskID.trim()
-    const res = await fetch('/api/v1/tasks', {
-      method: 'POST', headers: actorHeaders(), body: JSON.stringify(body),
-    })
+    const res = await tmPost('/api/v1/tasks', body)
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
     const created = await res.json()
     createMsg.value = `✓ Created ${created.taskID || ''}`
@@ -1176,7 +1045,7 @@ const aiCandQuery = ref('')
 const aiSelected = ref([]) // kandidat product yang boleh dipilih AI (kosong = semua)
 const aiManualPrompt = ref('')
 const aiManualJson = ref('')
-const aiCfgKey = () => `task_ai_config_${userLoginData.value.username || 'anon'}`
+const aiCfgKey = () => `task_ai_config_${auth.user?.username || 'anon'}`
 const aiCfg = () => {
   try { return JSON.parse(localStorage.getItem(aiCfgKey()) || 'null') } catch { return null }
 }
@@ -1204,7 +1073,7 @@ const onRowProductChange = (row) => { row.moduleCode = resolveModuleForProduct(r
 const aiChecked = computed(() => aiProposals.value.filter(r => r.checked && r.state !== 'ok'))
 
 const openAi = async () => {
-  if (userLoginData.value.username !== 'rajif') return
+  if (!auth.can('canManageTasks')) return
   aiMsg.value = ''
   aiProposals.value = []
   aiText.value = ''
@@ -1219,7 +1088,7 @@ const openAi = async () => {
 }
 
 const generateAiTasks = async () => {
-  if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can use this'; return }
+  if (!auth.can('canManageTasks')) { aiMsg.value = 'Hanya lead yang boleh memakai AI'; return }
   const cfg = aiCfg()
   if (!cfg?.apiKey) { aiMsg.value = 'Config AI belum ada — isi dulu di tab ⚙ AI lalu Simpan'; return }
   const text = aiText.value.trim()
@@ -1265,7 +1134,7 @@ const generateAiTasks = async () => {
 }
 
 const generateManualPrompt = () => {
-  if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can use this'; return }
+  if (!auth.can('canManageTasks')) { aiMsg.value = 'Hanya lead yang boleh memakai AI'; return }
   const text = aiText.value.trim()
   if (text.length < 20) { aiMsg.value = 'Tempel teks dulu (min 20 karakter)'; return }
   if (!products.value.length) { aiMsg.value = 'Products belum dimuat'; return }
@@ -1316,7 +1185,7 @@ Rules:
 }
 
 const importManualJson = async () => {
-  if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can use this'; return }
+  if (!auth.can('canManageTasks')) { aiMsg.value = 'Hanya lead yang boleh memakai AI'; return }
   const raw = aiManualJson.value.trim()
   if (!raw) { aiMsg.value = 'Paste JSON dari Gemini dulu'; return }
   
@@ -1370,8 +1239,7 @@ const importManualJson = async () => {
 }
 
 const approveAi = async () => {
-  if (userLoginData.value.username !== 'rajif') { aiMsg.value = 'Only rajif can create tasks'; return }
-  if (!actorUser.value || !actorToken.value) { aiMsg.value = 'Login as actor (\ud83d\udc64 bar above) first'; return }
+  if (!auth.can('canManageTasks')) { aiMsg.value = 'Hanya lead yang boleh membuat task'; return }
   const rows = aiChecked.value
   if (!rows.length) { aiMsg.value = 'Tidak ada task yang dicentang'; return }
   aiBusy.value = true
@@ -1399,11 +1267,7 @@ const approveAi = async () => {
         priorityCode: (row.priorityCode || 'NORMAL').trim().toUpperCase(),
       }
       if (row.severityCode && row.severityCode.trim()) body.severityCode = row.severityCode.trim().toUpperCase()
-      const res = await fetch('/api/v1/tasks', {
-        method: 'POST',
-        headers: actorHeaders(),
-        body: JSON.stringify(body),
-      })
+      const res = await tmPost('/api/v1/tasks', body)
       if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
       const created = await res.json()
       row.state = 'ok'
@@ -1446,7 +1310,6 @@ const downloadTsv = (rows, baseName) => {
   URL.revokeObjectURL(url)
 }
 const downloadAllTasks = async () => {
-  if (!taskToken.value) return loginAndFetch()
   downloadAllBusy.value = true
   try {
     if (!products.value.length) await fetchProducts()
@@ -1461,9 +1324,7 @@ const downloadAllTasks = async () => {
       let productCount = 0
       while (true) {
         fetchStatus.value = `Downloading ${product} (page ${page})...`
-        const res = await fetch(`/api/v1/tasks?pageSize=${pageSize}&page=${page}&includeArchived=true&product=${encodeURIComponent(product)}`, {
-          headers: { Authorization: `Bearer ${taskToken.value}` },
-        })
+        const res = await tmGet(`/api/v1/tasks?pageSize=${pageSize}&page=${page}&includeArchived=true&product=${encodeURIComponent(product)}`)
         if (!res.ok) break // skip failing product rather than aborting the whole export
         const data = await res.json()
         const items = data.items || []
@@ -1531,20 +1392,8 @@ const linkify = (text) => {
 </script>
 
 <template>
-  <div v-if="newBuildAvailable" class="update-banner" @click="reloadApp">
-    🔄 New version available — click to reload
-  </div>
   <div class="container">
-    <header>
-      <h1>Task Tree Viewer</h1>
-      <div class="nav-tabs">
-        <button class="nav-tab" :class="{ active: activePage === 'tasks' }" @click="activePage='tasks'">Tasks</button>
-        <button class="nav-tab" :class="{ active: activePage === 'stats' }" @click="activePage='stats'">📊 Stats</button>
-        <button class="nav-tab" :class="{ active: activePage === 'users' }" @click="activePage='users'">Users</button>
-        <button v-if="userLoginData.username === 'rajif'" class="nav-tab" :class="{ active: activePage === 'plan' }" @click="activePage='plan'">Weekly Plan</button>
-        <button class="nav-tab" :class="{ active: activePage === 'ai' }" @click="activePage='ai'" title="Pengaturan model AI (baseUrl / API key / model) — per user, localStorage">⚙ AI</button>
-      </div>
-      <div class="actions" v-if="activePage === 'tasks'">
+    <div class="actions" v-if="activePage === 'tasks'">
         <!-- Excel/Sheets-style filter bar -->
         <div class="filters">
           <input type="text" v-model="searchQuery" @keydown="handleSearchKeydown" placeholder="🔍 Filter ID / title / user... (client-side)"
@@ -1693,8 +1542,8 @@ const linkify = (text) => {
           <button class="filter-chip status-bulk" @click="setAllStatuses(false)">Show All</button>
         </div>
         <div style="display: flex; gap: 15px; align-items: center; flex-wrap: wrap;">
-          <button v-if="userLoginData.username === 'rajif'" @click="openCreate" title="Create a new task (POST /api/v1/tasks as the logged-in actor — rajif only)" class="create-btn">＋ New Task</button>
-          <button v-if="userLoginData.username === 'rajif'" @click="openAi" title="Tempel teks panjang → AI menyusun draft task → kamu review/approve → baru POST /api/v1/tasks (rajif only)" class="create-btn ai-btn">✨ AI Tasks</button>
+          <button v-if="auth.can('canManageTasks')" @click="openCreate" title="Create a new task (POST /api/v1/tasks as the logged-in user)" class="create-btn">＋ New Task</button>
+          <button v-if="auth.can('canManageTasks')" @click="openAi" title="Tempel teks panjang → AI menyusun draft task → kamu review/approve → baru POST /api/v1/tasks" class="create-btn ai-btn">✨ AI Tasks</button>
           <button @click="exportToExcel" title="Download current view as TSV (opens in Excel)" class="export-btn">📊 Export Excel</button>
           <button @click="downloadAllTasks" :disabled="downloadAllBusy" title="Download ALL tasks across every product (all statuses, archived included)" class="export-btn download-all-btn">
             {{ downloadAllBusy ? 'Downloading…' : '⬇ All Tasks' }}
@@ -1702,32 +1551,13 @@ const linkify = (text) => {
           <button @click="fetchTasks()" :disabled="loading">
             {{ loading ? 'Refreshing...' : 'Refresh Tasks' }}
           </button>
-          <button @click="logout" class="logout-btn">Logout</button>
           <span class="status-text">{{ fetchStatus }}</span>
         </div>
-        <div class="user-auth-bar" v-if="activePage === 'tasks'">
-          <span class="user-auth-label">👤 Taskmanager</span>
-          <template v-if="actorUser">
-            <span class="modal-chip modal-chip-blue">{{ actorUser.displayName || actorUser.username }}</span>
-            <button class="user-auth-btn" @click="logoutActor">Logout</button>
-          </template>
-          <template v-else>
-            <input v-model="userLoginData.username" type="text" placeholder="Username" class="user-auth-input" @keydown.enter="loginActor()" />
-            <input v-model="userLoginData.password" type="password" placeholder="Password" class="user-auth-input" @keydown.enter="loginActor()" />
-            <button class="user-auth-btn" @click="loginActor()" :disabled="actorLoading">{{ actorLoading ? '...' : 'Login' }}</button>
-          </template>
-          <span v-if="userLoginError" class="worklog-msg err">{{ userLoginError }}</span>
-        </div>
       </div>
-    </header>
 
     <div v-if="activePage === 'tasks'">
       <div v-if="error" class="error">
         Error: {{ error }}
-      </div>
-
-      <div v-if="!taskToken && !loading" class="login-form">
-        <span style="color:#6b7280;font-size:0.85rem;">Logging in...</span>
       </div>
 
       <div v-if="!flatTaskTree.length && tasks.length && !loading" class="empty-state">
@@ -1789,7 +1619,7 @@ const linkify = (text) => {
                   <span v-if="task._depth > 0" class="tree-branch">↳ </span>{{ task.title }}
                 </a>
                 <button class="copy-btn" @click="copyTask(task)" title="Copy ID | Title">📋</button>
-                <template v-if="userLoginData.username === 'rajif'">
+                <template v-if="auth.can('canManageTasks')">
                   <button v-if="!activePlanEntries[task.taskID || task.id]" class="plan-add-btn"
                           @click="planTask(task, false)" :title="`Add to week of ${activePlanWeek}`">+ Plan</button>
                   <button v-if="!activePlanEntries[task.taskID || task.id]" class="plan-add-btn plan-adhoc-btn"
@@ -1815,8 +1645,8 @@ const linkify = (text) => {
               <input type="text" class="compact-input"
                      :value="customTags[task.taskID || task.id]?.sprint || ''"
                      @change="e => updateCustomTag(task, 'sprint', e.target.value)"
-                     :readonly="userLoginData.username !== 'rajif'"
-                     :title="userLoginData.username !== 'rajif' ? 'Read-only — only rajif can edit sprints' : ''"
+                     :readonly="!auth.can('canManageTasks')"
+                     :title="!auth.can('canManageTasks') ? 'Read-only — hanya lead yang boleh edit sprint' : ''"
                      placeholder="Sprint #" />
             </td>
             <td class="cell-date">{{ fmtDate(task.takenAt) }}</td>
@@ -1875,10 +1705,10 @@ const linkify = (text) => {
     </div>
 
     <div v-if="activePage === 'ai'">
-      <AiSettingsPage :username="userLoginData.username" />
+      <AiSettingsPage :username="auth.user?.username || ''" />
     </div>
 
-    <div v-if="activePage === 'plan' && userLoginData.username === 'rajif'">
+    <div v-if="activePage === 'plan' && auth.can('canManageTasks')">
       <WeeklyPlanPage :tasks="tasks" v-model:active-week="activePlanWeek" :plan-entries="activePlanEntries"
                       @remove="forgetPlanEntry" @save="updatePlanEntry" />
     </div>
@@ -1909,11 +1739,11 @@ const linkify = (text) => {
           <span v-if="detailTask.parentTaskID" class="modal-chip">↳ <button class="task-id task-id-btn" @click="openDetail(detailTask.parentTaskID)">{{ detailTask.parentTaskID }}</button></span>
           <span class="modal-dim">{{ fmtDate(detailTask.reportedAt) }} → {{ fmtDate(detailTask.qaDoneAt || detailTask.devDoneAt || detailTask.takenAt) || 'open' }}</span>
         </div>
-        <div v-if="actorUser" class="modal-actions">
+        <div v-if="auth.user" class="modal-actions">
           <!-- !! coerces '' (idle) to false — Vue treats the empty string as a present boolean attribute -->
           <button class="action-btn" @click="takeTask" :disabled="!!detailActionBusy" title="Claim task (POST /take)">⬇ Take</button>
           <button class="action-btn" @click="devDoneTask" :disabled="!!detailActionBusy" title="Mark dev done (POST /dev-done)">✓ Dev Done</button>
-          <template v-if="userLoginData.username === 'rajif'">
+          <template v-if="auth.can('canManageTasks')">
             <span class="assign-search-wrap">
               <input v-model="detailAssignQuery" @input="resolveAssignUser" type="text"
                      placeholder="Search user to assign…" class="action-select assign-search" />
@@ -1929,7 +1759,7 @@ const linkify = (text) => {
                     :title="detailAssignUser ? 'Assign to ' + detailAssignUser : 'Type and pick a user (POST /assignments as reassign)'">↔ Assign</button>
           </template>
         </div>
-        <div v-if="actorUser" class="modal-note-row">
+        <div v-if="auth.user" class="modal-note-row">
           <input v-model="detailNoteText" type="text" placeholder="Add a note… (POST /notes)" class="modal-note-input" @keydown.enter="postNote" />
           <button class="action-btn" @click="postNote" :disabled="detailActionBusy || !detailNoteText.trim()">+ Note</button>
         </div>
@@ -1956,10 +1786,10 @@ const linkify = (text) => {
         </div>
         <div v-else-if="detailTask.discussionCount" class="modal-dim">{{ detailTask.discussionCount }} discussion messages (could not load).</div>
         <div v-if="detailError" class="worklog-msg err">Live fetch failed ({{ detailError }}) — showing row data.</div>
-        <div v-if="userLoginData.username === 'rajif' && !detailTask?.parentTaskID" class="modal-actions">
+        <div v-if="auth.can('canManageTasks') && !detailTask?.parentTaskID" class="modal-actions">
           <button class="action-btn" @click="openCreateFor(detailTaskId)" title="Create a sub-task under this task (POST /api/v1/tasks with parentTaskID)">＋ Sub-task</button>
         </div>
-        <a :href="'https://taskmanager.minipc.sismedika.biz.id/tasks/' + detailTaskId" target="_blank" class="task-id">Open in TaskManager ↗</a>
+        <a :href="tmTaskUrl(detailTaskId)" target="_blank" class="task-id">Open in TaskManager ↗</a>
       </div>
     </div>
   </div>
@@ -1974,7 +1804,6 @@ const linkify = (text) => {
         </div>
       </div>
       <div class="modal-body">
-        <div v-if="!actorUser" class="worklog-msg err">Login as actor first (👤 bar above) — the task is created under your account.</div>
         <div class="create-grid">
           <label class="create-label">Title *</label>
           <input v-model="createForm.title" type="text" maxlength="200" placeholder="What needs to be done?" class="create-input" @keydown.enter="submitCreate" />
@@ -2026,7 +1855,7 @@ const linkify = (text) => {
         </div>
         <div v-if="createMsg" class="worklog-msg" :class="{ ok: createMsg.startsWith('✓'), err: !createMsg.startsWith('✓') }">{{ createMsg }}</div>
         <div class="modal-actions">
-          <button class="action-btn" @click="submitCreate" :disabled="createBusy || !actorUser">
+          <button class="action-btn" @click="submitCreate" :disabled="createBusy">
             {{ createBusy ? 'Creating…' : 'Create Task' }}
           </button>
           <span class="modal-dim">POST /api/v1/tasks · 422 means a code was rejected — adjust Type/Severity/Priority</span>
@@ -2045,7 +1874,7 @@ const linkify = (text) => {
         </div>
       </div>
       <div class="modal-body">
-        <div v-if="userLoginData.username !== 'rajif'" class="worklog-msg err">Only rajif can use this</div>
+        <div v-if="!auth.can('canManageTasks')" class="worklog-msg err">Hanya lead yang boleh memakai AI</div>
 
         <!-- Mode switcher -->
         <div class="ai-mode-tabs">
@@ -2170,10 +1999,10 @@ const linkify = (text) => {
         <div v-if="aiMsg" class="worklog-msg" :class="{ ok: aiMsg.startsWith('\u2713'), err: !aiMsg.startsWith('\u2713') }">{{ aiMsg }}</div>
 
         <div class="modal-actions" v-if="aiProposals.length">
-          <button class="action-btn" @click="approveAi" :disabled="aiBusy || !actorUser || !aiChecked.length">
-            {{ aiBusy ? 'Membuat…' : '\u2705 Approve & Create (' + aiChecked.length + ')' }}
+          <button class="action-btn" @click="approveAi" :disabled="aiBusy || !aiChecked.length">
+            {{ aiBusy ? 'Membuat…' : '✅ Approve & Create (' + aiChecked.length + ')' }}
           </button>
-          <span class="modal-dim">POST /api/v1/tasks per baris, sebagai actor yang login di 👤 bar · gagal per baris tidak membatalkan yang lain</span>
+          <span class="modal-dim">POST /api/v1/tasks per baris, sebagai pengguna yang login (audit di TM) · gagal per baris tidak membatalkan yang lain</span>
         </div>
       </div>
     </div>
@@ -2181,35 +2010,21 @@ const linkify = (text) => {
 </template>
 
 <style>
-.update-banner {
-  position: fixed;
-  top: 0; left: 0; right: 0;
-  z-index: 9999;
-  background: #2563eb;
-  color: white;
-  text-align: center;
-  padding: 8px;
-  font-size: 0.85rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-.update-banner:hover { background: #1d4ed8; }
-
 body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   background: #f3f4f6;
   color: #1f2937;
   margin: 0;
-  padding: 20px;
-  padding-top: 40px; /* room for update banner */
+  padding: 10px;
 }
 
 .container {
   margin: 0 auto;
   background: white;
   padding: 30px;
-  border-radius: 8px;
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+  border: var(--card-border, 1px solid #e5e7eb);
+  border-radius: var(--card-radius, 8px);
+  box-shadow: var(--card-shadow, 0 4px 6px -1px rgba(0, 0, 0, 0.1));
 }
 
 header {
@@ -2219,7 +2034,7 @@ header {
   gap: 15px;
   border-bottom: 1px solid #e5e7eb;
   padding-bottom: 20px;
-  margin-bottom: 20px;
+  margin-bottom: 0;
 }
 
 h1 { margin: 0; font-size: 1.5rem; }
@@ -2253,13 +2068,13 @@ h1 { margin: 0; font-size: 1.5rem; }
   align-items: center;
   background: #f9fafb;
   padding: 10px;
-  border-radius: 6px;
-  border: 1px solid #e5e7eb;
+  border-radius: var(--card-radius, 8px);
+  border: var(--card-border, 1px solid #e5e7eb);
 }
 
 .filter-search {
   padding: 5px 10px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid #d1d5db;
   font-size: 0.85rem;
   width: 220px;
@@ -2291,7 +2106,7 @@ h1 { margin: 0; font-size: 1.5rem; }
   border: 1px solid #d1d5db;
   color: #374151;
   padding: 4px 10px;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
@@ -2314,7 +2129,7 @@ h1 { margin: 0; font-size: 1.5rem; }
 
 .filter-chip-select {
   padding: 4px 8px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid #d1d5db;
   font-size: 0.82rem;
   background: white;
@@ -2379,7 +2194,7 @@ h1 { margin: 0; font-size: 1.5rem; }
   padding: 5px 8px;
   font-size: 0.8rem;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   outline: none;
 }
 .popup-search input:focus {
@@ -2420,7 +2235,7 @@ h1 { margin: 0; font-size: 1.5rem; }
 
 .product-select {
   padding: 4px 8px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid #d1d5db;
   font-size: 0.85rem;
   background: white;
@@ -2446,7 +2261,7 @@ button {
   color: white;
   border: none;
   padding: 8px 16px;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   font-weight: 500;
 }
@@ -2462,7 +2277,7 @@ button:hover:not(:disabled) { background: #1d4ed8; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .status-text { margin-left: 10px; font-size: 0.875rem; color: #6b7280; }
-.error { color: #ef4444; padding: 10px; background: #fee2e2; border-radius: 4px; margin-bottom: 20px; }
+.error { color: #ef4444; padding: 10px; background: #fee2e2; border-radius: 6px; margin-bottom: 20px; }
 
 .login-form {
   display: flex;
@@ -2472,7 +2287,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 input {
   padding: 8px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
 .table-container {
@@ -2516,7 +2331,7 @@ input {
   font-size: 0.70rem;
   font-weight: 600;
   padding: 3px 6px;
-  border-radius: 4px;
+  border-radius: 6px;
   color: white;
   display: inline-block;
   text-align: center;
@@ -2551,7 +2366,8 @@ input {
 }
 .modal-box {
   background: white;
-  border-radius: 8px;
+  border: var(--card-border, 1px solid #e5e7eb);
+  border-radius: var(--card-radius, 8px);
   max-width: 560px;
   width: 100%;
   max-height: 85vh;
@@ -2585,17 +2401,17 @@ input {
 .modal-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .action-btn {
   background: #2563eb; color: white; border: none; padding: 5px 12px;
-  border-radius: 4px; font-size: 0.78rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+  border-radius: 6px; font-size: 0.78rem; font-weight: 600; cursor: pointer; white-space: nowrap;
 }
 .action-btn:hover:not(:disabled) { background: #1d4ed8; }
 .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .action-select {
-  padding: 5px 8px; border-radius: 4px; border: 1px solid #d1d5db;
+  padding: 5px 8px; border-radius: 6px; border: 1px solid #d1d5db;
   font-size: 0.78rem; background: white; color: #374151; max-width: 180px;
 }
 .modal-note-row { display: flex; gap: 6px; }
 .modal-note-input {
-  flex: 1; padding: 5px 10px; border: 1px solid #d1d5db; border-radius: 4px;
+  flex: 1; padding: 5px 10px; border: 1px solid #d1d5db; border-radius: 6px;
   font-size: 0.8rem; color: #1f2937;
 }
 .modal-note-input:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 1px #2563eb; }
@@ -2624,14 +2440,14 @@ input {
 .modal-dim { color: #9ca3af; font-size: 0.75rem; }
 .modal-list { margin: 4px 0 0; padding-left: 18px; font-size: 0.78rem; }
 .modal-list li { margin: 2px 0; word-break: break-all; }
-.modal-msg { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px; padding: 6px 10px; margin-top: 6px; font-size: 0.78rem; white-space: pre-wrap; }
+.modal-msg { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 10px; margin-top: 6px; font-size: 0.78rem; white-space: pre-wrap; }
 .modal-msg-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 2px; }
 .modal-sec { font-size: 0.82rem; }
 .modal-sec pre {
   white-space: pre-wrap;
   background: #f9fafb;
   border: 1px solid #e5e7eb;
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 8px 10px;
   margin: 4px 0 0;
   font-size: 0.78rem;
@@ -2696,7 +2512,7 @@ input {
   color: #6b7280;
   background: #e5e7eb;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 6px;
   white-space: nowrap;
 }
 .task-assignee.unassigned {
@@ -2711,7 +2527,7 @@ input {
   color: #1d4ed8;
   background: #dbeafe;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 6px;
   white-space: nowrap;
 }
 
@@ -2720,7 +2536,7 @@ input {
 .compact-date {
   padding: 4px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.8rem;
   color: #374151;
 }
@@ -2746,7 +2562,7 @@ input {
 .compact-input {
   padding: 4px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.8rem;
   color: #374151;
   width: 70px;
@@ -2761,7 +2577,7 @@ input {
 .worklog-btn {
   background: transparent;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 2px 6px;
   cursor: pointer;
   font-size: 0.85rem;
@@ -2787,7 +2603,7 @@ input {
 .worklog-input {
   padding: 4px 8px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.82rem;
   color: #1f2937;
 }
@@ -2800,7 +2616,7 @@ input {
   color: white;
   border: none;
   padding: 4px 12px;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
@@ -2813,7 +2629,7 @@ input {
   border: 1px solid #d1d5db;
   color: #6b7280;
   padding: 3px 8px;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 0.82rem;
 }
@@ -2823,7 +2639,7 @@ input {
   font-size: 0.78rem;
   font-weight: 500;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 .worklog-msg.ok { color: #16a34a; background: #dcfce7; }
 .worklog-msg.err { color: #dc2626; background: #fee2e2; }
@@ -2938,7 +2754,7 @@ input {
 .create-input {
   padding: 6px 8px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.85rem;
   color: #1f2937;
   width: 100%;
@@ -2965,7 +2781,7 @@ input {
 .user-auth-input {
   padding: 3px 8px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.82rem;
   width: 120px;
 }
@@ -2974,7 +2790,7 @@ input {
   color: white;
   border: none;
   padding: 3px 12px;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;

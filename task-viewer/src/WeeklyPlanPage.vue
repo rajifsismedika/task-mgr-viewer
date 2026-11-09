@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { tmTaskUrl } from './api/tm'
 
 const props = defineProps({
   tasks: { type: Array, default: () => [] },
@@ -93,7 +94,7 @@ const exportPlan = () => {
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="!props.tasks.length" class="hint">Load a product on the Tasks tab first, so its tasks can be planned.</p>
     <table v-if="rows.length"><thead><tr><th>Project</th><th>Task</th><th>Execution</th><th>Priority</th><th>Ad-hoc</th><th>Carry over</th><th>First planned</th><th>Blocker / Issue</th><th>Status</th><th>Done</th><th></th></tr></thead><tbody>
-      <tr v-for="p in rows" :key="p.taskID" :class="{ adhocrow: p.isAdhoc }"><td>{{ p.task?.productCode || '—' }}</td><td><a :href="'https://taskmanager.minipc.sismedika.biz.id/tasks/' + p.taskID" target="_blank">{{ p.taskID }}</a><br><small>{{ p.task?.title || 'Task not loaded' }}</small></td><td><input v-model="p.execDate" type="date" @change="save(p)"></td><td><select v-model="p.priority" @change="save(p)"><option>High</option><option>Medium</option><option>Normal</option><option>Low</option></select></td><td><input v-model="p.isAdhoc" type="checkbox" @change="save(p)"></td><td><input v-model="p.carryOver" type="checkbox" @change="save(p)"></td><td><input v-model="p.firstPlanned" type="date" @change="save(p)"></td><td><input v-model="p.blocker" placeholder="Issue…" @change="save(p)"></td><td><select v-model="p.status" @change="save(p)"><option>Not Started</option><option>In Progress</option><option>Blocked</option><option>Done</option><option>Declined</option></select></td><td>{{ taskDoneDate(p.task) }}</td><td><button class="remove" :disabled="saving[p.taskID]" @click="remove(p)">×</button></td></tr>
+      <tr v-for="p in rows" :key="p.taskID" :class="{ adhocrow: p.isAdhoc }"><td>{{ p.task?.productCode || '—' }}</td><td><a :href="tmTaskUrl(p.taskID)" target="_blank">{{ p.taskID }}</a><br><small>{{ p.task?.title || 'Task not loaded' }}</small></td><td><input v-model="p.execDate" type="date" @change="save(p)"></td><td><select v-model="p.priority" @change="save(p)"><option>High</option><option>Medium</option><option>Normal</option><option>Low</option></select></td><td><input v-model="p.isAdhoc" type="checkbox" @change="save(p)"></td><td><input v-model="p.carryOver" type="checkbox" @change="save(p)"></td><td><input v-model="p.firstPlanned" type="date" @change="save(p)"></td><td><input v-model="p.blocker" placeholder="Issue…" @change="save(p)"></td><td><select v-model="p.status" @change="save(p)"><option>Not Started</option><option>In Progress</option><option>Blocked</option><option>Done</option><option>Declined</option></select></td><td>{{ taskDoneDate(p.task) }}</td><td><button class="remove" :disabled="saving[p.taskID]" @click="remove(p)">×</button></td></tr>
     </tbody></table><p v-else class="hint">No task planned for this week.</p>
     <h3 v-if="unplannedDone.length">Done this week, not planned ({{ unplannedDone.length }})</h3>
     <table v-if="unplannedDone.length"><thead><tr><th>Project</th><th>Task</th><th>Done</th></tr></thead><tbody>

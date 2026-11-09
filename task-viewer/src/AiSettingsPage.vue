@@ -131,14 +131,14 @@ watch(() => props.username, load)
   width: 100%;
   padding: 7px 10px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.88rem;
   box-sizing: border-box;
 }
 .ai-input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59,130,246,0.15); }
 .ai-key-row { display: flex; gap: 8px; }
 .ai-mini-btn {
-  border: 1px solid #d1d5db; background: #f9fafb; border-radius: 4px;
+  border: 1px solid #d1d5db; background: #f9fafb; border-radius: 6px;
   font-size: 0.75rem; padding: 0 10px; cursor: pointer; white-space: nowrap; color: #4b5563;
 }
 .ai-mini-btn:hover { border-color: #2563eb; color: #2563eb; }
@@ -151,7 +151,7 @@ watch(() => props.username, load)
 .ai-model-chip.active { background: #2563eb; border-color: #2563eb; color: white; }
 .ai-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
 .ai-save-btn, .ai-test-btn {
-  padding: 7px 14px; border-radius: 4px; font-size: 0.85rem; font-weight: 500; cursor: pointer;
+  padding: 7px 14px; border-radius: 6px; font-size: 0.85rem; font-weight: 500; cursor: pointer;
 }
 .ai-save-btn { background: #2563eb; border: 1px solid #2563eb; color: white; }
 .ai-save-btn:hover { background: #1d4ed8; }

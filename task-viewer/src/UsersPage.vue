@@ -112,7 +112,7 @@ const setName = (uid, name) => {
 .uid-search {
   padding: 6px 10px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   flex: 1;
   font-size: 0.9rem;
   max-width: 400px;
@@ -121,7 +121,7 @@ const setName = (uid, name) => {
 .pull-btn {
   padding: 6px 12px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   background: white;
   color: #374151;
   font-size: 0.82rem;
@@ -132,7 +132,7 @@ const setName = (uid, name) => {
 .pull-btn:hover:not(:disabled) { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
 .pull-btn:disabled { opacity: 0.6; cursor: wait; }
 .pull-msg { font-size: 0.8rem; color: #16a34a; white-space: nowrap; }
-.uid-table-wrap { border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
+.uid-table-wrap { border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; }
 .uid-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .uid-table th {
   text-align: left;
@@ -152,7 +152,7 @@ const setName = (uid, name) => {
 .name-input {
   padding: 4px 8px;
   border: 1px solid #d1d5db;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.82rem;
   width: 200px;
 }

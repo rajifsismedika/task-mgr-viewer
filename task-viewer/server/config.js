@@ -11,7 +11,7 @@ const trimSlash = (s) => String(s || '').trim().replace(/\/+$/, '')
 
 export const config = {
   port: parseInt(process.env.PORT || '3001', 10),
-  tmBase: trimSlash(process.env.TM_BASE) || 'https://taskmanager.minipc.sismedika.biz.id',
+  tmBase: trimSlash(process.env.TM_BASE) || 'https://taskmanager.apps.sismedika.com',
   // Absolute on the VPS (points OUTSIDE the release dir so deploys never
   // touch live data); relative default keeps `bun server/index.js` working locally.
   dbPath: process.env.DB_PATH || join(rootDir, 'data', 'task-mgr.db'),

@@ -8,7 +8,9 @@ import { authRouter } from './auth.js'
 import { weekPlanRouter } from './routes/ext/week-plan.js'
 import { metaRouter } from './routes/ext/meta.js'
 import { aiRouter } from './routes/ext/ai.js'
+import { worklogAiRouter } from './routes/ext/worklog-ai.js'
 import { worklogRouter } from './routes/worklog.js'
+import tmRouter from './routes/tm.js'
 
 const app = express()
 
@@ -22,9 +24,13 @@ app.use(authRouter)
 app.use(weekPlanRouter)
 app.use(metaRouter)
 app.use(aiRouter)
+app.use(worklogAiRouter)
 
 // --- worklog (known-fragile scrape, isolated) ---
 app.use(worklogRouter)
+
+// --- proksi TM (fase 2): baca & aksi di-balik sesi, token server-only ---
+app.use('/api/tm', tmRouter)
 
 // --- everything else → TaskMgr proxy (keep-open for the pre-fase-2 app) ---
 app.use(

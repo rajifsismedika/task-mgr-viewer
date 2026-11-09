@@ -218,7 +218,7 @@ const teamTotal = computed(() => teamStats.value.reduce((sum, t) => sum + t.coun
   color: #9ca3af;
   font-size: 0.9rem;
   background: white;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid #e5e7eb;
 }
 .stats-cards {
@@ -230,7 +230,7 @@ const teamTotal = computed(() => teamStats.value.reduce((sum, t) => sum + t.coun
   flex: 1;
   background: white;
   border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 16px;
   text-align: center;
 }
@@ -246,7 +246,7 @@ const teamTotal = computed(() => teamStats.value.reduce((sum, t) => sum + t.coun
 .stats-section {
   background: white;
   border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 16px;
   margin-bottom: 16px;
 }
@@ -337,7 +337,7 @@ const teamTotal = computed(() => teamStats.value.reduce((sum, t) => sum + t.coun
   font-weight: 600;
   color: white;
   padding: 2px 8px;
-  border-radius: 10px;
+  border-radius: 999px;
   white-space: nowrap;
 }
 
@@ -351,7 +351,7 @@ const teamTotal = computed(() => teamStats.value.reduce((sum, t) => sum + t.coun
   flex: 1;
   min-width: 260px;
   border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 12px 14px;
 }
 .team-head {

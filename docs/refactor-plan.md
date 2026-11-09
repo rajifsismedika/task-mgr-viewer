@@ -1,6 +1,14 @@
 # Task-Viewer → Team App Refactor Plan — Overview
 
-Status: draft untuk review. Tidak ada kode yang berubah oleh dokumen ini.
+Status: **fase 0+1 selesai & terverifikasi live (2026-10-29)**; fase 2 berjalan.
+Progress:
+- Fase 0: ✅ semua kerja ter-commit (e8306dd dst) · ✅ nol password di source · ⬜ **rotasi password rajif di TM (manual — masih ada di git history)**
+- Fase 1: ✅ server/ split + sessions + /api/session + requireAuth + worklog via cookie · ✅ systemd active · ✅ deploy.sh --rollback diuji live (1,6 dtk) · ✅ backup cron (retensi 14 hari) · ✅ POST /api/session live (200 + cookie HttpOnly)
+- Fase 2 slice 1 (2026-10-29): ✅ TS gradual (tsconfig + vue-tsc lulus, typescript@5.9) + Pinia + vue-router hash + `src/api/session.ts` + auth store + LoginPage + route guard + session chip di header · ter-deploy (release 20261029-085726). Belum: api/tm.ts di-balik sesi, hapus actor bar/token localStorage, stores lain, /my, sidebar.
+- Fase 2 slice 2 (2026-10-29, release 20261029-095712): ✅ proxy `/api/tm/*` (GET=token layanan server-side, POST=token pengguna sesi → audit = principal login; whitelist path) · ✅ **nol token di localStorage** (`task_token`/`task_actor`/`user_credentials`/`user-login` lenyap dari bundle) · ✅ actor bar dihapus — identitas = sesi login · ✅ worklog tanpa kredensial (cookie TM dari sesi) · ✅ gate `rajif` → `auth.can('canManageTasks')` (assign/AI/create/plan/sprint/sub-task) · ✅ `/api/service-token` dihapus (404). Verifikasi live: products+tasks via /api/tm 200, tanpa sesi 401, path non-whitelist 404, headless render login page.
+- Fase 2 slice 3 (2026-10-29, release 20261029-102758): ✅ sidebar shell `layouts/AppLayout.vue` (menu difilter permission, kartu user + logout di bawah) menggantikan header/nav-tabs · ✅ URL per halaman: `/#/tasks|stats|users|plan|ai` (activePage = segmen route) + redirect `/` → `/tasks` + guard `#/plan` non-lead → `/tasks` · ✅ deep-link dua arah `/#/tasks/:id` buka modal (URL sinkron saat buka/tutup) · ✅ halaman `/#/my`: semua task assigned ke user (fetch per product via /api/tm) + kolom Plan minggu ini. Verifikasi CDP terotentikasi (cookie sesi diinjeksi): tasks page + sidebar lengkap, /my menampilkan task asli, deep-link modal terbuka; fresh tanpa cookie → login page (nav/sidebar nol). Belum: fase 3 (dekomposisi App.vue per halaman, WorklogPage, notifikasi assign/review).
+- Layout standardisasi (2026-10-29, release 20261029-112303): token design di `src/assets/main.css` (`--card-radius:8px`, `--ctl-radius:6px`, `--line:#e5e7eb`, `--card-border`, `--card-shadow`) · sidebar jadi kartu terpisah (radius/border/shadow sama dengan konten, shell padding+gap 16px, brand1 baris, ikon menu dikunci 1 sumbu) · semua card (container/filters/modal/stat cards/uid-table/login/ai) seragam 8px + border #e5e7eb · semua kontrol (input/tombol) seragam 6px (mass-replace 4→6 di App/Users/Ai) · MyPage jadi satu card (head+table seumbu, ID nowrap, Plan center, kolom Blocker conditional, badge status pill netral kontras aman). Verifikasi screenshot CDP: sidebar & radius konsisten, /my seumbu.
+Dokumen ini awalnya draft review; tidak ada kode yang diubah oleh dokumen ini.
 
 ## 1. Visi & kenapa sekarang
 
@@ -201,7 +209,7 @@ Acceptance: (a) nol password di source/repo; (b) `systemctl status task-viewer` 
 | Fitur ekstensi tumbuh tanpa aturan | Konvensi `/api/ext/*` + modul per fitur di server/routes/ext/ |
 | Log KPI kehilangan kepercayaan (dicatat asal) | Identitas dari sesi (tak bisa atas nama orang lain); field minimal + link bukti opsional; review lead di view /log |
 
-Smoke checklist tiap rilis: login → /my → tasks load → filter → detail → Take → Dev Done → Assign → Note → New Task → Sub-task → Download All → Export → Worklog (via sesi) → AI → Stats → Users → Plan → logout → login ulang → reload tab lain (sesi persist).
+Smoke checklist tiap rilis: **headless render test** (Chrome `--dump-dom` profile bersih — load `/` = login page tampil & nav-tabs tasks nol; tanpa ini bug root-component tanpa router-view lolos) → login → /my → tasks load → filter → detail → Take → Dev Done → Assign → Note → New Task → Sub-task → Download All → Export → Worklog (via sesi) → AI → Stats → Users → Plan → logout → login ulang → reload tab lain (sesi persist).
 
 ## 9. Di luar scope
 

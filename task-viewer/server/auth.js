@@ -148,17 +148,8 @@ authRouter.post('/api/logout', (req, res) => {
   res.json({ ok: true })
 })
 
-// Interim bridge for the pre-fase-2 frontend: it fetches the service token
-// here instead of embedding the rajif password in the JS bundle. Exposure is
-// equal to the old hardcoded-password bundle (any visitor could extract it),
-// and disappears in fase 2 when reads go through the session server-side.
-authRouter.get('/api/service-token', async (_req, res) => {
-  try {
-    res.json({ accessToken: await serviceToken() })
-  } catch (err) {
-    res.status(err.status || 502).json({ error: err.message })
-  }
-})
+// Interim bridge removed in fase 2 slice 2 — the frontend now reads via
+// /api/tm/* (server-held token behind the session); no token in browser.
 
 // Smoke endpoint proving requireAuth end-to-end; also the first consumer of
 // the session for future extension routes.

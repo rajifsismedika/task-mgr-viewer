@@ -1,0 +1,17 @@
+/* ============================================================
+   Design tokens (standardisasi layout — 2026-10-29)
+   Kartu/panel : radius 8px, border 1px #e5e7eb, shadow opsional
+   Kontrol     : radius 6px, border 1px #d1d5db
+   Pill/badge  : radius 999px
+   Pakai var() ini di komponen baru; jangan hardcode nilai lain.
+   ============================================================ */
+:root {
+  --card-radius: 8px;
+  --ctl-radius: 6px;
+  --line: #e5e7eb;
+  --line-strong: #d1d5db;
+  --card-border: 1px solid #e5e7eb;
+  --card-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+  --shell-gap: 16px;
+  --shell-pad: 16px;
+}
