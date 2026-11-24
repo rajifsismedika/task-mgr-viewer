@@ -869,14 +869,20 @@ const assignTask = async () => {
   detailActionBusy.value = 'assign'
   detailActionMsg.value = ''
   try {
-    const res = await tmPost(`/api/v1/tasks/${encodeURIComponent(detailTaskId.value)}/assignments`, {
-      // Server strict-decodes this body (DisallowUnknownFields): no actorUserID.
-      // The actor is derived from the bearer JWT (token pengguna sesi), not the body.
-      mode: 'reassign', targetUserID: detailAssignUser.value,
+    // Web form TM /tasks/{id}/assignment lewat server (cookie+CSRF sesi), seperti worklog.
+    const res = await fetch('/api/assign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        taskId: detailTaskId.value, mode: 'preassign', preAssignedUserID: detailAssignUser.value,
+      }),
     })
-    if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
-    detailActionMsg.value = '✓ Reassigned'
-    await applyTaskSummary(detailTaskId.value, await res.json())
+    if (!res.ok) {
+      const j = await res.json().catch(() => null)
+      throw new Error(j?.error || `HTTP ${res.status}`)
+    }
+    detailActionMsg.value = '✓ Pre-assigned'
+    await applyTaskSummary(detailTaskId.value, null)
   } catch (err) { detailActionMsg.value = err.message }
   finally { detailActionBusy.value = '' }
 }
@@ -1069,7 +1075,39 @@ const aiSendProducts = () => (aiSelected.value.length
 const rowProductOptions = computed(() => aiSendProducts())
 // module milik product baris ini — jadi opsi dropdown Module per baris
 const rowModules = (row) => masterModules.value.filter(m => m.productCode === row.productCode)
-const onRowProductChange = (row) => { row.moduleCode = resolveModuleForProduct(row.productCode) }
+// Module dari AI/JSON dipakai apa adanya bila valid untuk product-nya (cocok
+// code ATAU nama, case-insensitive). Tidak valid → '' (user pilih manual);
+// JANGAN jatuh ke module pertama — itu menyembunyikan salah-pilih.
+const normalizeModule = (productCode, raw) => {
+  const q = String(raw || '').trim().toLowerCase()
+  if (!productCode || !q) return ''
+  const list = masterModules.value.filter(m => m.productCode === productCode)
+  const hit = list.find(m => (m.code || '').toLowerCase() === q) || list.find(m => (m.name || '').toLowerCase() === q)
+  return hit ? hit.code : ''
+}
+// Picker module per baris: ketik untuk cari (ID atau nama), klik untuk pilih.
+const rowModuleHits = (row) => {
+  const q = (row.modQuery || '').trim().toLowerCase()
+  const list = rowModules(row)
+  const hit = row.moduleCode && q === row.moduleCode.toLowerCase()
+  return (q && !hit ? list.filter(m => (m.code || '').toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q)) : list).slice(0, 60)
+}
+const rowModuleName = (row) => rowModules(row).find(m => m.code === row.moduleCode)?.name || ''
+const pickRowModule = (row, code) => { row.moduleCode = code; row.modQuery = code; row.modOpen = false }
+const onRowModuleInput = (row) => { row.moduleCode = ''; row.modOpen = true }
+const onRowModuleFocus = (e, row) => { row.modOpen = true; e.target.select?.() }
+const onRowModuleBlur = (row) => {
+  row.modOpen = false
+  // teks tanpa pilihan valid: coba cocokkan persis, kalau tidak kosongkan pilihan
+  if (!row.moduleCode) row.moduleCode = normalizeModule(row.productCode, row.modQuery)
+  if (row.moduleCode) row.modQuery = row.moduleCode
+}
+const onRowProductChange = (row) => {
+  // pertahankan module kalau juga valid di product baru; selain itu kosong (pilih manual)
+  row.moduleCode = normalizeModule(row.productCode, row.moduleCode)
+  row.modQuery = row.moduleCode
+  row.modOpen = false
+}
 const aiChecked = computed(() => aiProposals.value.filter(r => r.checked && r.state !== 'ok'))
 
 const openAi = async () => {
@@ -1119,7 +1157,9 @@ const generateAiTasks = async () => {
       severityCode: t.severityCode || '',
       typeCode: t.typeCode || 'IMPROVEMENT',
       productCode: t.productCode || '',
-      moduleCode: resolveModuleForProduct(t.productCode || ''), // auto — bisa diganti per baris
+      moduleCode: normalizeModule(t.productCode || '', t.moduleCode), // dari AI bila valid, bukan module pertama
+      modQuery: normalizeModule(t.productCode || '', t.moduleCode),
+      modOpen: false,
       state: '',
       result: '',
     }))
@@ -1217,7 +1257,7 @@ const importManualJson = async () => {
         severityCode: SEVERITY_OK.has(severity) ? severity : '',
         typeCode: TYPE_OK.has(type) ? type : 'IMPROVEMENT',
         productCode: knownProducts.has(product) ? product : '',
-        moduleCode: knownProducts.has(product) ? resolveModuleForProduct(product) : '',
+        moduleCode: knownProducts.has(product) ? normalizeModule(product, t?.moduleCode) : '',
       }
     }).filter(t => t.title)
     
@@ -1227,6 +1267,8 @@ const importManualJson = async () => {
       id: `${Date.now()}-${i}`,
       checked: true,
       ...t,
+      modQuery: t.moduleCode,
+      modOpen: false,
       state: '',
       result: '',
     }))
@@ -1253,10 +1295,10 @@ const approveAi = async () => {
     row.result = ''
     const productCode = row.productCode
     // module per baris: pilihan manual baris → auto-resolve dari product baris itu
-    const moduleCode = row.moduleCode || resolveModuleForProduct(productCode)
+    const moduleCode = row.moduleCode
     if (!row.title.trim()) { row.state = 'err'; row.result = 'Title kosong'; fail++; continue }
     if (!productCode) { row.state = 'err'; row.result = 'Product belum dipilih — pilih di dropdown baris ini'; fail++; continue }
-    if (!moduleCode) { row.state = 'err'; row.result = `Module kosong — product ${productCode} tidak punya module aktif di TaskMgr`; fail++; continue }
+    if (!moduleCode) { row.state = 'err'; row.result = `Module belum dipilih — pilih module di baris ini (product ${productCode})`; fail++; continue }
     try {
       const body = {
         title: row.title.trim().slice(0, 200),
@@ -1756,7 +1798,7 @@ const linkify = (text) => {
               </div>
             </span>
             <button class="action-btn" @click="assignTask" :disabled="detailActionBusy || !detailAssignUser"
-                    :title="detailAssignUser ? 'Assign to ' + detailAssignUser : 'Type and pick a user (POST /assignments as reassign)'">↔ Assign</button>
+                    :title="detailAssignUser ? 'Assign to ' + detailAssignUser : 'Type and pick a user (POST /tasks/{id}/assignment, preassign)'">↔ Assign</button>
           </template>
         </div>
         <div v-if="auth.user" class="modal-note-row">
@@ -1983,13 +2025,22 @@ const linkify = (text) => {
                   <option v-for="p in rowProductOptions" :key="p.code" :value="p.code">{{ p.code }}</option>
                 </select>
                 <label class="ai-mini-label">Module</label>
-                <select v-model="row.moduleCode" class="create-input ai-mini-select"
-                        :disabled="!row.productCode"
-                        :class="{ 'ai-need-pick': row.productCode && !row.moduleCode }"
-                        :title="row.productCode ? 'terisi otomatis dari product — boleh diganti sebelum Approve' : 'Pilih product dulu'">
-                  <option value="" disabled hidden>{{ row.productCode ? (row.moduleCode ? row.moduleCode : '— pilih module —') : 'pilih product dulu' }}</option>
-                  <option v-for="m in rowModules(row)" :key="m.code" :value="m.code">{{ m.code }}</option>
-                </select>
+                <span class="ai-mod-wrap">
+                  <input v-model="row.modQuery" type="text" class="create-input ai-mini-input ai-mod-input"
+                         :disabled="!row.productCode"
+                         :class="{ 'ai-need-pick': row.productCode && !row.moduleCode }"
+                         :placeholder="row.productCode ? 'cari ID / nama module…' : 'pilih product dulu'"
+                         :title="rowModuleName(row) || (row.productCode ? 'ketik ID atau nama module' : 'Pilih product dulu')"
+                         autocomplete="off"
+                         @focus="onRowModuleFocus($event, row)" @input="onRowModuleInput(row)" @blur="onRowModuleBlur(row)" />
+                  <div v-if="row.modOpen && rowModuleHits(row).length" class="pick-popup ai-mod-popup">
+                    <button v-for="m in rowModuleHits(row)" :key="m.code" type="button" class="pick-option"
+                            @mousedown.prevent="pickRowModule(row, m.code)">
+                      <span class="mono">{{ m.code }}</span> — {{ m.name }}
+                    </button>
+                  </div>
+                  <div v-else-if="row.modOpen && row.modQuery" class="pick-popup ai-mod-popup"><div class="pick-option modal-dim">Tidak ada module cocok</div></div>
+                </span>
               </div>
               <div v-if="row.result" class="ai-row-result" :class="row.state">{{ row.result }}</div>
             </div>
@@ -2872,6 +2923,9 @@ input {
 .ai-row-main { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ai-row-codes { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ai-mini-label { font-size: 0.72rem; color: #6b7280; }
+.ai-mod-wrap { position: relative; display: inline-block; }
+.ai-mod-input { width: 210px; }
+.ai-mod-popup { min-width: 320px; right: auto; max-height: 200px; }
 .ai-mini-select, .ai-mini-input { width: auto; min-width: 92px; padding: 4px 6px; font-size: 0.78rem; }
 .ai-prod-chip {
   font-size: 0.72rem;

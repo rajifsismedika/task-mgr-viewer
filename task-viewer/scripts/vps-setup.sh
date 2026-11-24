@@ -10,7 +10,7 @@ BUN=/home/ubuntu/.bun/bin/bun
 if [[ ! -f $RDIR/.env ]]; then
   cat > $RDIR/.env <<'EOF'
 PORT=3004
-TM_BASE=https://taskmanager.minipc.sismedika.biz.id
+TM_BASE=https://taskmanager.apps.sismedika.com
 TM_SERVICE_USER=rajif
 TM_SERVICE_PASSWORD=REPLACE_ME
 DB_PATH=/home/ubuntu/task-viewer/data/task-mgr.db

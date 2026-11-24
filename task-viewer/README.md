@@ -1,6 +1,6 @@
 # Task Tree Viewer
 
-A lightweight Vue 3 application built to recursively visualize and filter machine-to-machine task data from the Sismedika Task Manager API (`https://taskmanager.minipc.sismedika.biz.id/`).
+A lightweight Vue 3 application built to recursively visualize and filter machine-to-machine task data from the Sismedika Task Manager API (`https://taskmanager.apps.sismedika.com/`).
 
 ## Features
 
@@ -41,7 +41,7 @@ The app uses `npm-run-all` to spin up both the Vite dev server and the Express p
 ## Architecture Notes
 
 ### CORS Strategy
-The Sismedika API does not allow cross-origin requests directly from web browsers running on `localhost`. To bypass this, the Vue application makes its network calls to the local proxy (`http://localhost:3001/api/...`), which then transparently streams the requests to the live `taskmanager.minipc.sismedika.biz.id` server, appending the necessary `Access-Control-Allow-Origin: *` headers upon return.
+The Sismedika API does not allow cross-origin requests directly from web browsers running on `localhost`. To bypass this, the Vue application makes its network calls to the local proxy (`http://localhost:3001/api/...`), which then transparently streams the requests to the live `taskmanager.apps.sismedika.com` server, appending the necessary `Access-Control-Allow-Origin: *` headers upon return.
 
 ### State & Authentication
 Authentication relies on the REST-client JWT flow against `/api/v1/auth/login`. Once received, the token is held in `localStorage` under the key `task_token` to persist active sessions.
@@ -62,7 +62,7 @@ If you are an AI assistant opening this repository to make modifications:
 
 2. **Proxy (`proxy.js`)**
    - We use `http-proxy-middleware` strictly as a pass-through layer to strip/bypass CORS.
-   - The proxy receives requests at `/api/v1/...` and sends them verbatim to `https://taskmanager.minipc.sismedika.biz.id/api/v1/...`.
+   - The proxy receives requests at `/api/v1/...` and sends them verbatim to `https://taskmanager.apps.sismedika.com/api/v1/...`.
    - **Do not parse JSON bodies** (e.g., `app.use(express.json())`) before the proxy middleware. The proxy handles the raw stream automatically; parsing it early breaks the proxy's body forwarding.
 
 3. **Scripts (`package.json`)**
