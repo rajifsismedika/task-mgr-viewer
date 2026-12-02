@@ -4,6 +4,8 @@ import LoginPage from '@/pages/LoginPage.vue'
 import AppLayout from '@/layouts/AppLayout.vue'
 import MyPage from '@/pages/MyPage.vue'
 import WorklogAiPage from '@/pages/WorklogAiPage.vue'
+import SyncPage from '@/pages/SyncPage.vue'
+import LeavePage from '@/pages/LeavePage.vue'
 import App from '@/App.vue'
 
 // Hash mode: tanpa ubah server config (catch-all proxy TM menangkap path
@@ -22,6 +24,8 @@ export const router = createRouter({
         { path: '', redirect: '/tasks' },
         { path: 'my', name: 'my', component: MyPage },
         { path: 'worklog-ai', name: 'worklog-ai', component: WorklogAiPage },
+        { path: 'sync', name: 'sync', component: SyncPage, meta: { requiresCanManageTasks: true } },
+        { path: 'leave', name: 'leave', component: LeavePage },
         {
           path: ':tab(tasks|stats|users|plan|ai)/:id?',
           name: 'app',
@@ -44,6 +48,6 @@ router.beforeEach(async (to) => {
     return { name: 'login', query: { redirect: to.fullPath === '/' ? undefined : to.fullPath } }
   }
   // Weekly Plan hanya untuk lead (gate rajif lama → permission TM)
-  if (to.params.tab === 'plan' && !auth.can('canManageTasks')) return '/tasks'
+  if ((to.params.tab === 'plan' || to.name === 'sync') && !auth.can('canManageTasks')) return '/tasks'
   return true
 })

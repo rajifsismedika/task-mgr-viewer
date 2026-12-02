@@ -1,14 +1,31 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ledgerGet } from '@/api/ledger'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+const ledgerStatus = ref('checking')
+const ledgerStatusLabel = ref('Checking TaskManager…')
+let statusTimer: ReturnType<typeof setInterval> | undefined
+const checkLedgerStatus = async () => {
+  try {
+    const res = await ledgerGet('/api/ext/ledger/status')
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = await res.json()
+    ledgerStatus.value = data.sourceReachable ? 'online' : 'offline'
+    ledgerStatusLabel.value = data.sourceReachable ? 'TaskManager online' : `TaskManager offline · snapshot ${data.lastSuccessfulSyncAt ? new Date(data.lastSuccessfulSyncAt).toLocaleString() : 'never'}`
+  } catch {
+    ledgerStatus.value = 'offline'
+    ledgerStatusLabel.value = 'TaskManager unavailable'
+  }
+}
+onMounted(() => { checkLedgerStatus(); statusTimer = setInterval(checkLedgerStatus, 60000) })
+onUnmounted(() => { if (statusTimer) clearInterval(statusTimer) })
 
 const current = computed(() => String(route.params.tab || route.name || ''))
-
 const items = computed(() => {
   const base = [
     { tab: 'my', icon: '🏠', label: 'My', to: '/my' },
@@ -16,6 +33,8 @@ const items = computed(() => {
     { tab: 'stats', icon: '📊', label: 'Stats', to: '/stats' },
     { tab: 'users', icon: '👥', label: 'Users', to: '/users' },
     { tab: 'worklog-ai', icon: '🤖', label: 'Worklog AI', to: '/worklog-ai' },
+    { tab: 'leave', icon: '🌴', label: 'Cuti', to: '/leave' },
+    ...(auth.can('canManageTasks') ? [{ tab: 'sync', icon: '🔄', label: 'Ledger Sync', to: '/sync' }] : []),
     { tab: 'ai', icon: '⚙', label: 'AI Setting', to: '/ai' },
   ]
   if (auth.can('canManageTasks')) {
@@ -46,6 +65,7 @@ const logout = async () => {
         </router-link>
       </nav>
       <div class="top-foot">
+        <div class="tm-status" :class="`tm-${ledgerStatus}`" :title="ledgerStatusLabel">● {{ auth.offline ? 'Offline login' : ledgerStatusLabel }}</div>
         <div class="top-user" :title="auth.user?.username">👤 {{ auth.user?.displayName || auth.user?.username }}</div>
         <button class="top-logout" @click="logout" title="Akhiri sesi aplikasi">⏻ Keluar</button>
       </div>
@@ -116,6 +136,10 @@ const logout = async () => {
   padding-left: 8px;
   border-left: 1px solid var(--line, #e5e7eb);
 }
+.tm-status { max-width: 190px; font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-online { color: #15803d; }
+.tm-offline { color: #b91c1c; }
+.tm-checking { color: #a16207; }
 .top-user {
   max-width: 160px;
   font-size: 0.82rem;

@@ -10,6 +10,8 @@ Progress:
 - Layout standardisasi (2026-10-29, release 20261029-112303): token design di `src/assets/main.css` (`--card-radius:8px`, `--ctl-radius:6px`, `--line:#e5e7eb`, `--card-border`, `--card-shadow`) · sidebar jadi kartu terpisah (radius/border/shadow sama dengan konten, shell padding+gap 16px, brand1 baris, ikon menu dikunci 1 sumbu) · semua card (container/filters/modal/stat cards/uid-table/login/ai) seragam 8px + border #e5e7eb · semua kontrol (input/tombol) seragam 6px (mass-replace 4→6 di App/Users/Ai) · MyPage jadi satu card (head+table seumbu, ID nowrap, Plan center, kolom Blocker conditional, badge status pill netral kontras aman). Verifikasi screenshot CDP: sidebar & radius konsisten, /my seumbu.
 Dokumen ini awalnya draft review; tidak ada kode yang diubah oleh dokumen ini.
 
+Referensi desain KPI dan ledger delivery: [`docs/design/delivery-kpi-ledger.md`](design/delivery-kpi-ledger.md).
+
 ## 1. Visi & kenapa sekarang
 
 Task-viewer berubah peran: dari **viewer pribadi rajif** menjadi **aplikasi kerja tim** — halaman login, navigasi proper (sidebar + URL), identitas per pengguna, dan fondasi untuk mengembangkan fitur tim (AI task, backlog, pencatatan KPI developer).

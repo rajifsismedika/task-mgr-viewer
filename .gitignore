@@ -2,4 +2,6 @@ task-viewer/node_modules/
 task-viewer/dist/
 task-viewer/data/
 task-viewer/.DS_Store
+# Local credentials and runtime configuration
+task-viewer/.env
 .DS_Store

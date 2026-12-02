@@ -1,7 +1,7 @@
 // Auth: server-side sessions over TaskMgr identity (menumpang TM).
 // The browser logs in with its TaskMgr account; WE call TM, store the
 // results in SQLite, and hand back only an httpOnly cookie.
-import { randomBytes } from 'crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
 import { Router } from 'express'
 import express from 'express'
 import { db } from './db.js'
@@ -9,6 +9,24 @@ import { config } from './config.js'
 
 const COOKIE_NAME = 'tv_session'
 const SESSION_TTL_MS = 12 * 3600 * 1000 // 12h — shorter than the TM web cookie (24h)
+const credentialKey = () => config.sessionCredentialKey ? createHash('sha256').update(config.sessionCredentialKey).digest() : null
+const encryptCredentials = (username, password) => {
+  const key = credentialKey()
+  if (!key) return ''
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ username, password }), 'utf8'), cipher.final()])
+  return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64')
+}
+const decryptCredentials = (value) => {
+  try {
+    const raw = Buffer.from(value || '', 'base64')
+    if (raw.length < 28) return null
+    const decipher = createDecipheriv('aes-256-gcm', credentialKey(), raw.subarray(0, 12))
+    decipher.setAuthTag(raw.subarray(12, 28))
+    return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'))
+  } catch { return null }
+}
 
 // --- TaskMgr logins -------------------------------------------------------
 // API login → JWT (used for /api/v1/* mutations on behalf of the user later).
@@ -56,13 +74,13 @@ export async function serviceToken() {
 }
 
 // --- session store --------------------------------------------------------
-export function createSession({ user, permissions, token, tokenExpiresAt, taskmgrCookie, taskmgrCsrf }) {
+export function createSession({ user, permissions, token, tokenExpiresAt, taskmgrCookie, taskmgrCsrf, credentialsCiphertext }) {
   const id = randomBytes(32).toString('hex')
   db.run(
-    `INSERT INTO sessions (id, user, permissions, token, tokenExpiresAt, taskmgrCookie, taskmgrCsrf, createdAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, user, permissions, token, tokenExpiresAt, taskmgrCookie, taskmgrCsrf, credentialsCiphertext, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, JSON.stringify(user || {}), JSON.stringify(permissions || {}), token || '',
-     tokenExpiresAt || '', taskmgrCookie || '', taskmgrCsrf || '', new Date().toISOString()],
+     tokenExpiresAt || '', taskmgrCookie || '', taskmgrCsrf || '', credentialsCiphertext || '', new Date().toISOString()],
   )
   return id
 }
@@ -128,10 +146,29 @@ authRouter.post('/api/session', express.json(), async (req, res) => {
       user: api.user, permissions: api.permissions,
       token: api.accessToken, tokenExpiresAt: api.expiresAt,
       taskmgrCookie: web.cookie, taskmgrCsrf: web.csrf,
+      credentialsCiphertext: encryptCredentials(username, password),
     })
     setSessionCookie(res, id)
     res.json({ user: api.user, permissions: api.permissions })
   } catch (err) {
+    // TM unavailable: authenticate against the encrypted last-known credential.
+    // This intentionally does not fabricate a TM token; API mutations remain unavailable offline.
+    try {
+      const rows = db.query('SELECT * FROM sessions ORDER BY createdAt DESC').all()
+      const cached = rows.find(row => {
+        const saved = decryptCredentials(row.credentialsCiphertext)
+        return saved && saved.username === username && saved.password === password
+      })
+      if (cached) {
+        const id = createSession({
+          user: JSON.parse(cached.user || '{}'),
+          permissions: JSON.parse(cached.permissions || '{}'),
+          credentialsCiphertext: cached.credentialsCiphertext,
+        })
+        setSessionCookie(res, id)
+        return res.json({ user: JSON.parse(cached.user || '{}'), permissions: JSON.parse(cached.permissions || '{}'), offline: true })
+      }
+    } catch {}
     res.status(err.status || 502).json({ error: err.message })
   }
 })

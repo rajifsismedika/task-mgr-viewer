@@ -11,6 +11,9 @@ import { aiRouter } from './routes/ext/ai.js'
 import { worklogAiRouter } from './routes/ext/worklog-ai.js'
 import { worklogRouter } from './routes/worklog.js'
 import { assignRouter } from './routes/assign.js'
+import { ledgerRouter } from './routes/ext/ledger.js'
+import { ledgerSyncRouter } from './routes/ext/ledger-sync.js'
+import { leaveRouter } from './routes/ext/leave.js'
 import tmRouter from './routes/tm.js'
 
 const app = express()
@@ -30,6 +33,9 @@ app.use(worklogAiRouter)
 // --- worklog (known-fragile scrape, isolated) ---
 app.use(worklogRouter)
 app.use(assignRouter)
+app.use(ledgerRouter)
+app.use(ledgerSyncRouter)
+app.use(leaveRouter)
 
 // --- proksi TM (fase 2): baca & aksi di-balik sesi, token server-only ---
 app.use('/api/tm', tmRouter)

@@ -7,6 +7,7 @@ import WeeklyPlanPage from './WeeklyPlanPage.vue'
 import AiSettingsPage from './AiSettingsPage.vue'
 import { useAuthStore } from './stores/auth'
 import { tmGet, tmPost, tmTaskUrl } from './api/tm'
+import { ledgerGet, ledgerPost, ledgerTasks } from './api/ledger'
 
 // Fase 2 slice 3: tab aktif + deep-link detail ikut URL (#/tasks/:id);
 // shell (sidebar, kartu user, logout) pindah ke layouts/AppLayout.vue.
@@ -67,6 +68,7 @@ const forgetPlanEntry = taskID => { delete activePlanEntries.value[taskID] }
 const updatePlanEntry = p => { activePlanEntries.value[p.taskID] = { ...p } }
 
 const fetchStatus = ref('')
+const ledgerMessage = ref('')
 const hideDone = ref(false)
 
 const fetchProducts = async () => {
@@ -77,7 +79,13 @@ const fetchProducts = async () => {
   }
 }
 
-const fetchTasks = async () => {
+const sortByReportedNewest = (items) => [...items].sort((a, b) => {
+  const aDate = Date.parse(a.reportedAt || a.createdAt || '') || 0
+  const bDate = Date.parse(b.reportedAt || b.createdAt || '') || 0
+  return bDate - aDate
+})
+
+const fetchTasks = async (forceLive = false) => {
   // Tasks are only fetched for products explicitly selected in the Product filter.
   if (!selectedProducts.value.length) {
     tasks.value = []
@@ -90,6 +98,32 @@ const fetchTasks = async () => {
   error.value = null
 
   try {
+    // Refresh Tasks uses the same scoped sync path as Ledger Sync, then reads
+    // the resulting local snapshot so both screens show the same dataset/order.
+    if (forceLive) {
+      const syncResponse = await ledgerPost('/api/ext/ledger/sync', { products: selectedProducts.value })
+      const syncPayload = await syncResponse.json().catch(() => ({}))
+      if (!syncResponse.ok) throw new Error(syncPayload.error || `Ledger sync failed (HTTP ${syncResponse.status})`)
+      const snapshot = await ledgerTasks(selectedProducts.value)
+      tasks.value = sortByReportedNewest(snapshot)
+      fetchStatus.value = `Loaded ${tasks.value.length} local snapshot tasks`
+      ledgerMessage.value = `Ledger synced: ${syncPayload.recordsChanged || 0} changed`
+      return
+    }
+
+    // Initial load remains local-first.
+    try {
+      const snapshot = await ledgerTasks(selectedProducts.value)
+      if (snapshot.length) {
+        tasks.value = sortByReportedNewest(snapshot)
+        fetchStatus.value = `Loaded ${tasks.value.length} local snapshot tasks`
+        return
+      }
+      ledgerMessage.value = 'Local ledger is empty; loading live tasks'
+    } catch (ledgerErr) {
+      ledgerMessage.value = ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr)
+    }
+
     const pageSize = 100 // API hard limit
     const seen = new Set()
     const allItems = []
@@ -139,8 +173,8 @@ const fetchTasks = async () => {
       throw new Error(`Failed to fetch tasks for product: ${failedProduct}`)
     }
 
-    tasks.value = allItems
-    fetchStatus.value = `Loaded ${tasks.value.length} tasks`
+    tasks.value = sortByReportedNewest(allItems)
+    fetchStatus.value = `Loaded ${tasks.value.length} live tasks`
   } catch (err) {
     error.value = err.message
   } finally {
@@ -778,15 +812,25 @@ const openDetail = async (id) => {
   detailError.value = ''
   detailLoading.value = true
   try {
+    // Local snapshot first: detail remains usable while TaskManager is down.
+    if (!detailTask.value) {
+      const localRes = await ledgerGet(`/api/ext/ledger/tasks/${encodeURIComponent(id)}`)
+      if (localRes.ok) {
+        const local = await localRes.json()
+        detailTask.value = { ...local.rawPayload, ...local }
+      }
+    }
     const [taskRes, discRes] = await Promise.all([
       tmGet(`/api/v1/tasks/${encodeURIComponent(id)}`),
       tmGet(`/api/v1/tasks/${encodeURIComponent(id)}/discussion?limit=100`),
     ])
     if (!taskRes.ok) throw new Error(`task HTTP ${taskRes.status}`)
-    // live GET returns the task object directly (description, attachments,
-    // discussionCount top-level); merge so row data survives missing keys.
+    // Live GET refreshes the displayed detail and durable local snapshot.
     const t = await taskRes.json()
-    if (t && (t.taskID || t.title || t.status)) detailTask.value = { ...detailTask.value, ...t }
+    if (t && (t.taskID || t.title || t.status)) {
+      detailTask.value = { ...detailTask.value, ...t }
+      await ledgerPost(`/api/ext/ledger/tasks/${encodeURIComponent(id)}`, t)
+    }
     if (discRes.ok) {
       const d = await discRes.json()
       detailDiscussion.value = d.items || []
@@ -1590,10 +1634,11 @@ const linkify = (text) => {
           <button @click="downloadAllTasks" :disabled="downloadAllBusy" title="Download ALL tasks across every product (all statuses, archived included)" class="export-btn download-all-btn">
             {{ downloadAllBusy ? 'Downloading…' : '⬇ All Tasks' }}
           </button>
-          <button @click="fetchTasks()" :disabled="loading">
+          <button @click="fetchTasks(true)" :disabled="loading">
             {{ loading ? 'Refreshing...' : 'Refresh Tasks' }}
           </button>
           <span class="status-text">{{ fetchStatus }}</span>
+          <span v-if="ledgerMessage" class="status-text"> · {{ ledgerMessage }}</span>
         </div>
       </div>
 

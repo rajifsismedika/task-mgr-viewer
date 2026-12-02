@@ -8,6 +8,7 @@ export const useAuthStore = defineStore('auth', () => {
   const permissions = ref<SessionPermissions>({})
   const busy = ref(false)
   const error = ref('')
+  const offline = ref(false)
 
   // Restore sekali per load halaman; guard menunggu promise ini.
   let restorePromise: Promise<void> | null = null
@@ -19,6 +20,7 @@ export const useAuthStore = defineStore('auth', () => {
           if (s) {
             user.value = s.user
             permissions.value = s.permissions || {}
+            offline.value = Boolean((s as { offline?: boolean }).offline)
           }
         } catch {
           user.value = null // gagal restore = anggap belum login; guard yang putuskan
@@ -35,6 +37,7 @@ export const useAuthStore = defineStore('auth', () => {
       const s = await postSession(username, password)
       user.value = s.user
       permissions.value = s.permissions || {}
+      offline.value = Boolean(s.offline)
       return true
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
@@ -48,10 +51,11 @@ export const useAuthStore = defineStore('auth', () => {
     await postLogout()
     user.value = null
     permissions.value = {}
+    offline.value = false
   }
 
   // Permission helper (menumpang TM) — gate 'rajif' lama menyusul di fase 3.
   const can = (perm: string): boolean => Boolean(permissions.value[perm])
 
-  return { user, permissions, busy, error, restore, login, logout, can }
+  return { user, permissions, busy, error, offline, restore, login, logout, can }
 })

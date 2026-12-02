@@ -28,7 +28,7 @@ export async function postSession(username: string, password: string) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   })
-  return readJson(res) as Promise<{ user: SessionUser; permissions: SessionPermissions }>
+  return readJson(res) as Promise<{ user: SessionUser; permissions: SessionPermissions; offline?: boolean }>
 }
 
 /** Restore sesi dari cookie; 401 → null (belum login). */

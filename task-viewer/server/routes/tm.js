@@ -14,6 +14,7 @@ router.use(requireAuth)
 
 const GET_OK = [
   '/api/v1/tasks',
+  '/api/v1/latest-tasks',
   /^\/api\/v1\/tasks\/[^/]+$/,
   /^\/api\/v1\/tasks\/[^/]+\/discussion$/,
   '/api/v1/master/products',
