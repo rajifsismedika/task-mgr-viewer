@@ -148,16 +148,36 @@ authRouter.post('/api/session', express.json(), async (req, res) => {
       taskmgrCookie: web.cookie, taskmgrCsrf: web.csrf,
       credentialsCiphertext: encryptCredentials(username, password),
     })
+    // Persist to known_users so offline login keeps working after session expires.
+    try {
+      db.run(
+        `INSERT INTO known_users (username, credentialsCiphertext, user, permissions, updatedAt)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(username) DO UPDATE SET credentialsCiphertext=excluded.credentialsCiphertext, user=excluded.user, permissions=excluded.permissions, updatedAt=excluded.updatedAt`,
+        [username, encryptCredentials(username, password), JSON.stringify(api.user), JSON.stringify(api.permissions), new Date().toISOString()],
+      )
+    } catch {}
     setSessionCookie(res, id)
     res.json({ user: api.user, permissions: api.permissions })
   } catch (err) {
-    // TM unavailable: authenticate against the encrypted last-known credential.
-    // This intentionally does not fabricate a TM token; API mutations remain unavailable offline.
+    // TM unavailable: authenticate against known_users (persisted) or sessions (legacy).
     try {
+      const known = db.query('SELECT * FROM known_users WHERE username = ?').get(username)
+      const saved = known ? decryptCredentials(known.credentialsCiphertext) : null
+      if (saved && saved.password === password) {
+        const id = createSession({
+          user: JSON.parse(known.user || '{}'),
+          permissions: JSON.parse(known.permissions || '{}'),
+          credentialsCiphertext: known.credentialsCiphertext,
+        })
+        setSessionCookie(res, id)
+        return res.json({ user: JSON.parse(known.user || '{}'), permissions: JSON.parse(known.permissions || '{}'), offline: true })
+      }
+      // Legacy fallback: search sessions table.
       const rows = db.query('SELECT * FROM sessions ORDER BY createdAt DESC').all()
       const cached = rows.find(row => {
-        const saved = decryptCredentials(row.credentialsCiphertext)
-        return saved && saved.username === username && saved.password === password
+        const s = decryptCredentials(row.credentialsCiphertext)
+        return s && s.username === username && s.password === password
       })
       if (cached) {
         const id = createSession({

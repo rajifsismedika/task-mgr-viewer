@@ -178,6 +178,14 @@ db.run('CREATE INDEX IF NOT EXISTS idx_task_snapshots_assignee ON task_snapshots
 db.run('CREATE INDEX IF NOT EXISTS idx_task_snapshots_filters ON task_snapshots (productCode, moduleCode, status)')
 db.run('CREATE INDEX IF NOT EXISTS idx_task_snapshots_updated ON task_snapshots (sourceUpdatedAt, syncedAt)')
 
+db.run(`CREATE TABLE IF NOT EXISTS known_users (
+  username TEXT PRIMARY KEY,
+  credentialsCiphertext TEXT NOT NULL,
+  user TEXT NOT NULL DEFAULT '{}',
+  permissions TEXT NOT NULL DEFAULT '{}',
+  updatedAt TEXT NOT NULL DEFAULT ''
+)`)
+
 // Leave requests (SIM v1): source of truth for the leave calendar and DocuSeal handoff.
 db.run(`CREATE TABLE IF NOT EXISTS leave_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
